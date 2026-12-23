@@ -161,7 +161,7 @@ function buildImageGenConfig(opts: {
   }
 
   const config: GenerateContentConfig = {
-    responseModalities: ["IMAGE"],
+    responseModalities: ["TEXT", "IMAGE"],
     temperature: 0.15,
     imageConfig,
   };
@@ -287,16 +287,20 @@ export class GeminiAiProvider implements AiProvider {
         });
         return extractInlineImage(response, model);
       } catch (err) {
-        // If a fallback/older image model rejects background:TRANSPARENT or thinkingConfig,
-        // retry gracefully with minimal compatible config and opaque studio backdrop.
+        // If a model rejects background:TRANSPARENT or thinkingConfig, log the exact reason
+        // and strip only the rejected option while keeping 1K + minimal thinking whenever supported.
         if (isInvalidArgumentError(err)) {
+          const reason = err instanceof Error ? err.message : String(err);
+          const lower = reason.toLowerCase();
           console.warn(
-            `[GeminiAiProvider] "${model}" rejected advanced imageConfig/thinkingConfig; retrying with compatible 1K config.`
+            `[GeminiAiProvider] "${model}" rejected advanced config (${reason.slice(0, 220)}); retrying with compatible 1K config.`
           );
+          const dropBackground = lower.includes("background") || !lower.includes("thinking");
+          const dropThinking = lower.includes("thinking");
           const fallbackPrompt = buildNormalizationPrompt(
             input.categoryHint,
             input.userHint,
-            false
+            !dropBackground && nativeAlpha
           );
           const response = await ai.models.generateContent({
             model,
@@ -309,11 +313,10 @@ export class GeminiAiProvider implements AiProvider {
                 ],
               },
             ],
-            config: {
-              responseModalities: ["TEXT", "IMAGE"],
-              temperature: 0.15,
-              imageConfig: { aspectRatio: "1:1", imageSize: getConfiguredImageSize() },
-            },
+            config: buildImageGenConfig({
+              includeNativeAlpha: !dropBackground && nativeAlpha,
+              includeThinking: !dropThinking,
+            }),
           });
           return extractInlineImage(response, model);
         }
