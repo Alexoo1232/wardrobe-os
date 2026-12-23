@@ -1,0 +1,72 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Garment {
+  id                String       @id @default(cuid())
+  name              String
+  category          String       // TOP | BOTTOM | OUTERWEAR | FOOTWEAR | ONE_PIECE | ACCESSORY | HEADWEAR
+  subcategory       String?
+  primaryColor      String
+  colorHex          String?
+  secondaryColors   String       // JSON string array
+  seasons           String       // JSON string array: ["SPRING", "SUMMER", "AUTUMN", "WINTER"]
+  formality         String       // CASUAL | SMART_CASUAL | FORMAL | ATHLETIC | LOUNGEWEAR
+  material          String?
+  brand             String?
+  tags              String       // JSON string array of custom tags
+  notes             String?
+  originalImageUrl  String
+  processedImageUrl String?      // Transparent RGBA studio PNG
+  processingStatus  String       @default("QUEUED") // QUEUED | NORMALIZING | TAGGING | READY | FAILED
+  processingError   String?
+  isArchived        Boolean      @default(false)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  outfitItems       OutfitItem[]
+
+  @@index([category])
+  @@index([processingStatus])
+  @@index([isArchived])
+  @@index([primaryColor])
+}
+
+model Outfit {
+  id          String       @id @default(cuid())
+  name        String
+  occasion    String?
+  seasons     String       // JSON string array
+  notes       String?
+  source      String       @default("MANUAL") // MANUAL | AI_GENERATED | SHUFFLED
+  aiRationale String?
+  layoutMode  String       @default("SLOTS")  // SLOTS | CANVAS
+  previewUrl  String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  items       OutfitItem[]
+
+  @@index([source])
+  @@index([createdAt])
+}
+
+model OutfitItem {
+  id        String  @id @default(cuid())
+  outfitId  String
+  garmentId String
+  slot      String  // HEADWEAR | OUTERWEAR | TOP | BOTTOM | ONE_PIECE | FOOTWEAR | ACCESSORY
+  posX      Float   @default(0) // Normalized 0..100 for freeform canvas mode
+  posY      Float   @default(0)
+  scale     Float   @default(1)
+  zIndex    Int     @default(1)
+
+  outfit    Outfit  @relation(fields: [outfitId], references: [id], onDelete: Cascade)
+  garment   Garment @relation(fields: [garmentId], references: [id], onDelete: Cascade)
+
+  @@index([outfitId])
+  @@index([garmentId])
+}
