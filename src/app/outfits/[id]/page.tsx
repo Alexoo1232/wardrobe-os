@@ -178,7 +178,7 @@ export default function OutfitDetailPage() {
                 >
                   <div className="aspect-square bg-[#EAEAE3] border-b-2 border-[#0A0A0A] p-2">
                     <img
-                      src={it.garment.processedImageUrl ?? it.garment.originalImageUrl}
+                      src={it.garment.activeImageUrl}
                       alt={it.garment.name}
                       className="w-full h-full object-contain"
                     />

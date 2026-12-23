@@ -1,6 +1,11 @@
 import { prisma } from "@/lib/db";
 
-export type AiUsageKind = "IMAGE_STANDARD" | "IMAGE_BATCH" | "TAG" | "OUTFIT_STYLE";
+export type AiUsageKind =
+  | "IMAGE_STANDARD"
+  | "IMAGE_BATCH"
+  | "TAG"
+  | "OUTFIT_STYLE"
+  | "PUTER_REMAKE";
 
 export function getUnitCostsUsd(): Record<AiUsageKind, number> {
   const parse = (val: string | undefined, fallback: number): number => {
@@ -12,10 +17,12 @@ export function getUnitCostsUsd(): Record<AiUsageKind, number> {
     IMAGE_BATCH: parse(process.env.AI_COST_IMAGE_BATCH_USD, 0.0225),
     TAG: parse(process.env.AI_COST_TAG_USD, 0.001),
     OUTFIT_STYLE: parse(process.env.AI_COST_OUTFIT_STYLE_USD, 0.002),
+    PUTER_REMAKE: 0,
   };
 }
 
 export async function recordAiUsage(params: {
+  userId: string;
   kind: AiUsageKind;
   model: string;
   units?: number;
@@ -31,6 +38,7 @@ export async function recordAiUsage(params: {
   try {
     await prisma.aiUsageLog.create({
       data: {
+        userId: params.userId,
         kind: params.kind,
         model: params.model,
         units,
@@ -48,10 +56,10 @@ export async function recordAiUsage(params: {
   }
 }
 
-export async function getUsageSummary() {
+export async function getUsageSummary(userId: string) {
   const [logs, batchJobs] = await Promise.all([
-    prisma.aiUsageLog.findMany({ orderBy: { createdAt: "desc" } }),
-    prisma.batchJob.findMany({ orderBy: { createdAt: "desc" }, take: 20 }),
+    prisma.aiUsageLog.findMany({ where: { userId }, orderBy: { createdAt: "desc" } }),
+    prisma.batchJob.findMany({ where: { userId }, orderBy: { createdAt: "desc" }, take: 20 }),
   ]);
 
   const counts = {
@@ -59,6 +67,7 @@ export async function getUsageSummary() {
     IMAGE_BATCH: 0,
     TAG: 0,
     OUTFIT_STYLE: 0,
+    PUTER_REMAKE: 0,
   };
   let estimatedTotalUsd = 0;
   let mockUnits = 0;

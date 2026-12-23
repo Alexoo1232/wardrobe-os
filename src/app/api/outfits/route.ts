@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
-import { requireApiAuth } from "@/lib/auth/guard";
+import { requireUser } from "@/lib/auth/guard";
 import { ensureSqlitePragmas, prisma } from "@/lib/db";
 import {
   OutfitCreateSchema,
@@ -11,17 +11,18 @@ import {
 import { renderOutfitPreview } from "@/lib/outfit/preview";
 
 export async function GET(request: Request): Promise<NextResponse> {
-  const authError = await requireApiAuth(request);
-  if (authError) return authError;
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
   await ensureSqlitePragmas();
 
+  const userId = auth.user.id;
   const { searchParams } = new URL(request.url);
   const q = searchParams.get("q")?.trim().toLowerCase() ?? "";
   const source = searchParams.get("source")?.trim().toUpperCase() ?? "";
   const season = searchParams.get("season")?.trim().toUpperCase() ?? "";
   const occasion = searchParams.get("occasion")?.trim().toLowerCase() ?? "";
 
-  const where: Prisma.OutfitWhereInput = {};
+  const where: Prisma.OutfitWhereInput = { userId };
   if (source && source !== "ALL") where.source = source;
 
   const rows = await prisma.outfit.findMany({
@@ -59,8 +60,8 @@ export async function GET(request: Request): Promise<NextResponse> {
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
-  const authError = await requireApiAuth(request);
-  if (authError) return authError;
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
   await ensureSqlitePragmas();
 
   let body: unknown;
@@ -80,8 +81,9 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   const data = parsed.data;
   const uniqueIds = Array.from(new Set(data.items.map((i) => i.garmentId)));
+  // Strictly enforce ownership: only garments owned by auth.user.id can be added
   const foundGarments = await prisma.garment.findMany({
-    where: { id: { in: uniqueIds } },
+    where: { id: { in: uniqueIds }, userId: auth.user.id },
     select: { id: true },
   });
   const foundSet = new Set(foundGarments.map((g) => g.id));
@@ -89,13 +91,14 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   if (validItems.length === 0) {
     return NextResponse.json(
-      { error: "None of the selected garments exist in the database." },
+      { error: "None of the selected garments belong to your closet." },
       { status: 400 }
     );
   }
 
   const created = await prisma.outfit.create({
     data: {
+      userId: auth.user.id,
       name: data.name,
       occasion: data.occasion ?? null,
       seasons: serializeJsonArray(data.seasons),
@@ -117,7 +120,6 @@ export async function POST(request: Request): Promise<NextResponse> {
     include: { items: { include: { garment: true } } },
   });
 
-  // Render deterministic server-side composite PNG preview
   try {
     const previewUrl = await renderOutfitPreview(created.id);
     if (previewUrl) created.previewUrl = previewUrl;

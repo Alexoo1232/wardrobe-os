@@ -1,35 +1,57 @@
 export const SESSION_COOKIE_NAME = "wardrobe_os_session";
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
 
+export const DEMO_USER_EMAIL = "demo@wardrobe.local";
+export const DEMO_USER_NAME = "Demo Studio User";
+
+export interface SessionPayload {
+  v: 2;
+  uid: string;
+  exp: number;
+}
+
 declare global {
-  var __wardrobeAuthWarned: boolean | undefined;
+  var __wardrobeSecretWarned: boolean | undefined;
 }
 
-export function isAuthEnabled(): boolean {
-  return Boolean(process.env.APP_PASSCODE && process.env.APP_PASSCODE.trim().length > 0);
+/**
+ * Local development auto-login bypass.
+ * HARD-BLOCKED whenever NODE_ENV === "production" so it can NEVER bypass auth in production.
+ */
+export function isDevAuthBypassActive(): boolean {
+  if (process.env.NODE_ENV === "production") return false;
+  return process.env.DEV_AUTH_BYPASS === "true";
 }
 
-export function warnIfProductionAuthUnset(): void {
-  if (globalThis.__wardrobeAuthWarned) return;
-  if (process.env.NODE_ENV === "production" && !isAuthEnabled()) {
-    globalThis.__wardrobeAuthWarned = true;
-    console.error(
-      "[WARDROBE//OS SECURITY WARNING] APP_PASSCODE is NOT set in production! " +
-        "Your wardrobe and private images are accessible without authentication. " +
-        "Set APP_PASSCODE and SESSION_SECRET in your environment immediately."
-    );
+export function isSupabaseAuthConfigured(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim()
+  );
+}
+
+export function warnIfProductionSecretUnset(): void {
+  if (globalThis.__wardrobeSecretWarned) return;
+  if (process.env.NODE_ENV === "production") {
+    const secret = process.env.SESSION_SECRET?.trim() ?? "";
+    if (!secret || secret.length < 32 || secret.includes("replace-with")) {
+      globalThis.__wardrobeSecretWarned = true;
+      console.error(
+        "[WARDROBE//OS SECURITY WARNING] SESSION_SECRET is missing or weak in production! " +
+          "Set a 64-char random SESSION_SECRET immediately."
+      );
+    }
+    if (process.env.DEV_AUTH_BYPASS === "true") {
+      console.warn(
+        "[WARDROBE//OS] DEV_AUTH_BYPASS=true is ignored because NODE_ENV === 'production'."
+      );
+    }
   }
 }
 
 function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
   if (configured) return configured;
-  if (process.env.NODE_ENV === "production") {
-    console.warn(
-      "[WARDROBE//OS SECURITY WARNING] SESSION_SECRET is not set in production; using ephemeral process secret."
-    );
-    return process.env.APP_PASSCODE ? `fallback-${process.env.APP_PASSCODE}-ephemeral` : "wardrobe-os-unset-secret";
-  }
   return "wardrobe-os-local-dev-secret-do-not-use-in-prod";
 }
 
@@ -42,7 +64,8 @@ function bytesToBase64Url(bytes: Uint8Array): string {
 }
 
 function base64UrlToBytes(input: string): Uint8Array {
-  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
+  const padded =
+    input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
   const binary = atob(padded);
   const out = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -52,18 +75,24 @@ function base64UrlToBytes(input: string): Uint8Array {
 }
 
 async function importHmacKey(): Promise<CryptoKey> {
-  const enc = new TextEncoder();
   return globalThis.crypto.subtle.importKey(
     "raw",
-    enc.encode(getSessionSecret()),
+    new TextEncoder().encode(getSessionSecret()),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign", "verify"]
   );
 }
 
-export async function createSessionToken(ttlSeconds: number = SESSION_TTL_SECONDS): Promise<string> {
-  const payload = { v: 1, exp: Math.floor(Date.now() / 1000) + ttlSeconds };
+export async function createSessionToken(
+  userId: string,
+  ttlSeconds: number = SESSION_TTL_SECONDS
+): Promise<string> {
+  const payload: SessionPayload = {
+    v: 2,
+    uid: userId,
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+  };
   const payloadBytes = new TextEncoder().encode(JSON.stringify(payload));
   const payloadB64 = bytesToBase64Url(payloadBytes);
 
@@ -73,16 +102,17 @@ export async function createSessionToken(ttlSeconds: number = SESSION_TTL_SECOND
     key,
     new TextEncoder().encode(payloadB64)
   );
-  const sigB64 = bytesToBase64Url(new Uint8Array(sig));
-  return `${payloadB64}.${sigB64}`;
+  return `${payloadB64}.${bytesToBase64Url(new Uint8Array(sig))}`;
 }
 
-export async function verifySessionToken(token: string | null | undefined): Promise<boolean> {
-  if (!token || typeof token !== "string") return false;
+export async function verifySessionPayload(
+  token: string | null | undefined
+): Promise<SessionPayload | null> {
+  if (!token || typeof token !== "string") return null;
   const parts = token.split(".");
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return null;
   const [payloadB64, sigB64] = parts;
-  if (!payloadB64 || !sigB64) return false;
+  if (!payloadB64 || !sigB64) return null;
 
   try {
     const key = await importHmacKey();
@@ -95,16 +125,23 @@ export async function verifySessionToken(token: string | null | undefined): Prom
       sigBuffer,
       new TextEncoder().encode(payloadB64)
     );
-    if (!valid) return false;
+    if (!valid) return null;
 
-    const decoded = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payloadB64))) as {
-      v?: number;
-      exp?: number;
-    };
-    if (decoded.v !== 1 || typeof decoded.exp !== "number") return false;
-    return decoded.exp > Math.floor(Date.now() / 1000);
+    const decoded = JSON.parse(
+      new TextDecoder().decode(base64UrlToBytes(payloadB64))
+    ) as Partial<SessionPayload>;
+    if (
+      decoded.v !== 2 ||
+      typeof decoded.uid !== "string" ||
+      !decoded.uid ||
+      typeof decoded.exp !== "number"
+    ) {
+      return null;
+    }
+    if (decoded.exp <= Math.floor(Date.now() / 1000)) return null;
+    return { v: 2, uid: decoded.uid, exp: decoded.exp };
   } catch {
-    return false;
+    return null;
   }
 }
 

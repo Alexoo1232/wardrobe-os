@@ -32,10 +32,18 @@ export const FORMALITIES = [
 ] as const;
 export type Formality = (typeof FORMALITIES)[number];
 
+export const ASSET_TIERS = [
+  "RAW",
+  "FREE_CUTOUT",
+  "AI_STUDIO_PUTER",
+  "AI_STUDIO_CREDITS",
+] as const;
+export type AssetTier = (typeof ASSET_TIERS)[number];
+
 export const PROCESSING_STATUSES = [
   "QUEUED",
-  "NORMALIZING",
   "TAGGING",
+  "REMAKING",
   "READY",
   "FAILED",
 ] as const;
@@ -43,8 +51,8 @@ export type ProcessingStatus = (typeof PROCESSING_STATUSES)[number];
 
 export const ACTIVE_PROCESSING_STATUSES: readonly ProcessingStatus[] = [
   "QUEUED",
-  "NORMALIZING",
   "TAGGING",
+  "REMAKING",
 ];
 
 export const OUTFIT_SOURCES = ["MANUAL", "AI_GENERATED", "SHUFFLED"] as const;
@@ -69,12 +77,12 @@ export const MAX_BATCH_FILES = 20;
 export const MAX_HINT_LENGTH = 200;
 
 export const CATEGORY_LABELS: Record<GarmentCategory, string> = {
-  TOP: "TOP",
-  BOTTOM: "BOTTOM",
+  TOP: "TOPS",
+  BOTTOM: "BOTTOMS",
   OUTERWEAR: "OUTERWEAR",
   FOOTWEAR: "FOOTWEAR",
   ONE_PIECE: "ONE-PIECE",
-  ACCESSORY: "ACCESSORY",
+  ACCESSORY: "ACCESSORIES",
   HEADWEAR: "HEADWEAR",
 };
 
@@ -93,10 +101,17 @@ export const SEASON_LABELS: Record<Season, string> = {
   WINTER: "WIN",
 };
 
+export const ASSET_TIER_LABELS: Record<AssetTier, string> = {
+  RAW: "RAW",
+  FREE_CUTOUT: "FREE CUTOUT",
+  AI_STUDIO_PUTER: "AI STUDIO (PUTER)",
+  AI_STUDIO_CREDITS: "AI STUDIO",
+};
+
 export const STATUS_COLORS: Record<ProcessingStatus, { bg: string; fg: string; label: string }> = {
   QUEUED: { bg: "#FFD600", fg: "#0A0A0A", label: "QUEUED" },
-  NORMALIZING: { bg: "#FFD600", fg: "#0A0A0A", label: "NORMALIZING" },
   TAGGING: { bg: "#FFD600", fg: "#0A0A0A", label: "TAGGING" },
+  REMAKING: { bg: "#FFD600", fg: "#0A0A0A", label: "REMAKING" },
   READY: { bg: "#00C853", fg: "#0A0A0A", label: "READY" },
   FAILED: { bg: "#FF2A2A", fg: "#FFFFFF", label: "FAILED" },
 };

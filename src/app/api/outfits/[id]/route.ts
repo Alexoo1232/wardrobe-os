@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireApiAuth } from "@/lib/auth/guard";
+import { requireUser } from "@/lib/auth/guard";
 import { ensureSqlitePragmas, prisma } from "@/lib/db";
 import { OutfitUpdateSchema, serializeJsonArray, serializeOutfit } from "@/lib/domain/schemas";
 import { renderOutfitPreview } from "@/lib/outfit/preview";
@@ -9,13 +9,13 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ): Promise<NextResponse> {
-  const authError = await requireApiAuth(request);
-  if (authError) return authError;
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
   await ensureSqlitePragmas();
 
   const { id } = await context.params;
-  const outfit = await prisma.outfit.findUnique({
-    where: { id },
+  const outfit = await prisma.outfit.findFirst({
+    where: { id, userId: auth.user.id },
     include: { items: { include: { garment: true } } },
   });
 
@@ -30,12 +30,12 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ): Promise<NextResponse> {
-  const authError = await requireApiAuth(request);
-  if (authError) return authError;
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
   await ensureSqlitePragmas();
 
   const { id } = await context.params;
-  const existing = await prisma.outfit.findUnique({ where: { id } });
+  const existing = await prisma.outfit.findFirst({ where: { id, userId: auth.user.id } });
   if (!existing) {
     return NextResponse.json({ error: "Outfit not found." }, { status: 404 });
   }
@@ -61,7 +61,7 @@ export async function PATCH(
     if (data.items) {
       const uniqueIds = Array.from(new Set(data.items.map((i) => i.garmentId)));
       const found = await tx.garment.findMany({
-        where: { id: { in: uniqueIds } },
+        where: { id: { in: uniqueIds }, userId: auth.user.id },
         select: { id: true },
       });
       const foundSet = new Set(found.map((g) => g.id));
@@ -112,19 +112,19 @@ export async function DELETE(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ): Promise<NextResponse> {
-  const authError = await requireApiAuth(request);
-  if (authError) return authError;
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
   await ensureSqlitePragmas();
 
   const { id } = await context.params;
-  const existing = await prisma.outfit.findUnique({ where: { id } });
+  const existing = await prisma.outfit.findFirst({ where: { id, userId: auth.user.id } });
   if (!existing) {
     return NextResponse.json({ error: "Outfit not found." }, { status: 404 });
   }
 
-  await prisma.outfit.delete({ where: { id } });
+  await prisma.outfit.delete({ where: { id: existing.id } });
   if (existing.previewUrl) {
-    await getStorageService().deleteByUrl(existing.previewUrl).catch(() => {});
+    await getStorageService().deleteByUrl(existing.previewUrl, auth.user.id).catch(() => {});
   }
 
   return NextResponse.json({ deletedId: id });

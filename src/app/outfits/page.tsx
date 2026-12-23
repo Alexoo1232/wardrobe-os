@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { Layers, Plus, Search, Sparkles } from "lucide-react";
 import { OUTFIT_SOURCES, SEASON_LABELS, SEASONS } from "@/lib/domain/constants";
@@ -13,25 +13,26 @@ export default function OutfitsPage() {
   const [source, setSource] = useState("ALL");
   const [season, setSeason] = useState("ALL");
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    let active = true;
     const params = new URLSearchParams();
     if (q.trim()) params.set("q", q.trim());
     if (source !== "ALL") params.set("source", source);
     if (season !== "ALL") params.set("season", season);
-    try {
-      const res = await fetch(`/api/outfits?${params.toString()}`, { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      setOutfits(data.items ?? []);
-    } finally {
-      setLoading(false);
-    }
+    fetch(`/api/outfits?${params.toString()}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setOutfits(data.items ?? []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [q, source, season]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   return (
     <div className="max-w-7xl mx-auto p-3 lg:p-6 space-y-5">

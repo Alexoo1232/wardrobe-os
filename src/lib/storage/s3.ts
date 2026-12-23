@@ -1,41 +1,135 @@
-import type { StorageBucket, StorageService } from "./types";
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import {
+  buildMediaUrl,
+  getMimeTypeFromFilename,
+  isStorageBucket,
+  isValidStorageSegment,
+  parseMediaUrl,
+  type PresignedUploadResult,
+  type StorageBucket,
+  type StorageService,
+} from "./types";
 
-/**
- * S3 / Cloudflare R2 compatible adapter stub implementing StorageService.
- * To enable in production, install `@aws-sdk/client-s3`, implement the methods
- * using PutObject/GetObject/DeleteObject/HeadObject, and set STORAGE_DRIVER="s3".
- */
-export class S3StorageAdapter implements StorageService {
+export class S3R2StorageAdapter implements StorageService {
+  readonly driver: "r2" | "s3";
+  readonly supportsPresignedUploads = true;
   private readonly bucketName: string;
+  private readonly client: S3Client;
 
-  constructor() {
-    this.bucketName = process.env.S3_BUCKET ?? "";
-    if (!this.bucketName) {
-      throw new Error("S3StorageAdapter requires S3_BUCKET, S3_ENDPOINT/S3_REGION, and credentials.");
+  constructor(driver: "r2" | "s3" = "s3") {
+    this.driver = driver;
+    const bucket = process.env.S3_BUCKET?.trim();
+    const accessKeyId = process.env.S3_ACCESS_KEY_ID?.trim();
+    const secretAccessKey = process.env.S3_SECRET_ACCESS_KEY?.trim();
+    const endpoint = process.env.S3_ENDPOINT?.trim() || undefined;
+    const region = process.env.S3_REGION?.trim() || "auto";
+
+    if (!bucket || !accessKeyId || !secretAccessKey) {
+      throw new Error(
+        "S3R2StorageAdapter requires S3_BUCKET, S3_ACCESS_KEY_ID, and S3_SECRET_ACCESS_KEY."
+      );
+    }
+
+    this.bucketName = bucket;
+    this.client = new S3Client({
+      region,
+      endpoint,
+      forcePathStyle: Boolean(endpoint),
+      credentials: { accessKeyId, secretAccessKey },
+    });
+  }
+
+  private buildKey(userId: string, bucket: StorageBucket, filename: string): string {
+    if (!isValidStorageSegment(userId) || !isStorageBucket(bucket) || !isValidStorageSegment(filename)) {
+      throw new Error("Invalid S3 object key segments");
+    }
+    return `${userId}/${bucket}/${filename}`;
+  }
+
+  async save(userId: string, bucket: StorageBucket, filename: string, data: Buffer): Promise<string> {
+    const key = this.buildKey(userId, bucket, filename);
+    await this.client.send(
+      new PutObjectCommand({
+        Bucket: this.bucketName,
+        Key: key,
+        Body: data,
+        ContentType: getMimeTypeFromFilename(filename),
+      })
+    );
+    return buildMediaUrl(userId, bucket, filename);
+  }
+
+  async read(userId: string, bucket: StorageBucket, filename: string): Promise<Buffer | null> {
+    const key = this.buildKey(userId, bucket, filename);
+    try {
+      const resp = await this.client.send(
+        new GetObjectCommand({ Bucket: this.bucketName, Key: key })
+      );
+      if (!resp.Body) return null;
+      const bytes = await resp.Body.transformToByteArray();
+      return Buffer.from(bytes);
+    } catch (err) {
+      const name = (err as { name?: string })?.name;
+      if (name === "NoSuchKey" || name === "NotFound") return null;
+      throw err;
     }
   }
 
-  async save(_bucket: StorageBucket, _filename: string, _data: Buffer): Promise<string> {
-    throw new Error("S3StorageAdapter.save is not wired up yet. Install @aws-sdk/client-s3 or use STORAGE_DRIVER=local.");
+  async delete(userId: string, bucket: StorageBucket, filename: string): Promise<void> {
+    const key = this.buildKey(userId, bucket, filename);
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucketName, Key: key }));
   }
 
-  async read(_bucket: StorageBucket, _filename: string): Promise<Buffer | null> {
-    throw new Error("S3StorageAdapter.read is not wired up yet.");
+  async deleteByUrl(url: string | null | undefined, expectedUserId: string): Promise<void> {
+    const parsed = parseMediaUrl(url);
+    if (!parsed || parsed.userId !== expectedUserId) return;
+    await this.delete(parsed.userId, parsed.bucket, parsed.filename);
   }
 
-  async delete(_bucket: StorageBucket, _filename: string): Promise<void> {
-    throw new Error("S3StorageAdapter.delete is not wired up yet.");
+  async readByUrl(url: string | null | undefined, expectedUserId: string): Promise<Buffer | null> {
+    const parsed = parseMediaUrl(url);
+    if (!parsed || parsed.userId !== expectedUserId) return null;
+    return this.read(parsed.userId, parsed.bucket, parsed.filename);
   }
 
-  async deleteByUrl(_url: string | null | undefined): Promise<void> {
-    throw new Error("S3StorageAdapter.deleteByUrl is not wired up yet.");
+  async exists(userId: string, bucket: StorageBucket, filename: string): Promise<boolean> {
+    const key = this.buildKey(userId, bucket, filename);
+    try {
+      await this.client.send(new HeadObjectCommand({ Bucket: this.bucketName, Key: key }));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  async readByUrl(_url: string | null | undefined): Promise<Buffer | null> {
-    throw new Error("S3StorageAdapter.readByUrl is not wired up yet.");
-  }
-
-  async exists(_bucket: StorageBucket, _filename: string): Promise<boolean> {
-    throw new Error("S3StorageAdapter.exists is not wired up yet.");
+  async createPresignedUploadUrl(params: {
+    userId: string;
+    bucket: StorageBucket;
+    filename: string;
+    contentType: string;
+    expiresInSeconds?: number;
+  }): Promise<PresignedUploadResult> {
+    const expiresInSeconds = params.expiresInSeconds ?? 300;
+    const key = this.buildKey(params.userId, params.bucket, params.filename);
+    const cmd = new PutObjectCommand({
+      Bucket: this.bucketName,
+      Key: key,
+      ContentType: params.contentType,
+    });
+    const uploadUrl = await getSignedUrl(this.client, cmd, { expiresIn: expiresInSeconds });
+    return {
+      uploadUrl,
+      mediaUrl: buildMediaUrl(params.userId, params.bucket, params.filename),
+      key,
+      headers: { "Content-Type": params.contentType },
+      expiresInSeconds,
+    };
   }
 }

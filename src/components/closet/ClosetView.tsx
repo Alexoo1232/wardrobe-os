@@ -3,7 +3,7 @@
 import React, { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Filter, Plus, RefreshCw, Search, X, AlertTriangle, Archive } from "lucide-react";
+import { AlertTriangle, Archive, Filter, Plus, RefreshCw, Search, Sparkles, X } from "lucide-react";
 import { CANONICAL_COLORS } from "@/lib/domain/colors";
 import {
   CATEGORY_LABELS,
@@ -38,28 +38,31 @@ function ClosetInner() {
 
   const [q, setQ] = useState(initialQ);
   const [category, setCategory] = useState("ALL");
-  const [season, setSeason] = useState("ALL");
+  const [selectedSeasons, setSelectedSeasons] = useState<string[]>([]);
   const [formality, setFormality] = useState("ALL");
   const [color, setColor] = useState("ALL");
+  const [assetTier, setAssetTier] = useState("ALL");
   const [archived, setArchived] = useState("false");
   const [sort, setSort] = useState("newest");
 
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [captureOpen, setCaptureOpen] = useState(false);
 
-  useEffect(() => {
-    setQ(searchParams.get("q") ?? "");
-  }, [searchParams]);
+  const [prevSearchParamQ, setPrevSearchParamQ] = useState(initialQ);
+  if (initialQ !== prevSearchParamQ) {
+    setPrevSearchParamQ(initialQ);
+    setQ(initialQ);
+  }
 
   const fetchGarments = useCallback(
     async (silent = false) => {
-      if (!silent) setLoading(true);
       const params = new URLSearchParams();
       if (q.trim()) params.set("q", q.trim());
       if (category !== "ALL") params.set("category", category);
-      if (season !== "ALL") params.set("season", season);
+      if (selectedSeasons.length > 0) params.set("season", selectedSeasons.join(","));
       if (formality !== "ALL") params.set("formality", formality);
       if (color !== "ALL") params.set("color", color);
+      if (assetTier !== "ALL") params.set("assetTier", assetTier);
       params.set("archived", archived);
       params.set("sort", sort);
 
@@ -72,16 +75,19 @@ function ClosetInner() {
         setActiveJobsCount(data.activeJobsCount);
         setCountsByCategory(data.countsByCategory ?? {});
       } catch {
-        // Ignore transient network errors during background polling/restarts
+        // Ignore transient network errors during background polling
       } finally {
         if (!silent) setLoading(false);
       }
     },
-    [q, category, season, formality, color, archived, sort]
+    [q, category, selectedSeasons, formality, color, assetTier, archived, sort]
   );
 
   useEffect(() => {
-    void fetchGarments(false);
+    const timer = setTimeout(() => {
+      void fetchGarments(false);
+    }, 0);
+    return () => clearTimeout(timer);
   }, [fetchGarments]);
 
   useEffect(() => {
@@ -90,7 +96,6 @@ function ClosetInner() {
     return () => window.removeEventListener(GARMENTS_UPDATED_EVENT, handler);
   }, [fetchGarments]);
 
-  // Poll strictly while activeJobsCount > 0; stops automatically when zero jobs are active
   useEffect(() => {
     if (activeJobsCount <= 0) return;
     const timer = setInterval(() => {
@@ -102,9 +107,10 @@ function ClosetInner() {
   const clearFilters = () => {
     setQ("");
     setCategory("ALL");
-    setSeason("ALL");
+    setSelectedSeasons([]);
     setFormality("ALL");
     setColor("ALL");
+    setAssetTier("ALL");
     setArchived("false");
     setSort("newest");
   };
@@ -112,16 +118,16 @@ function ClosetInner() {
   const hasFilters =
     q.trim() !== "" ||
     category !== "ALL" ||
-    season !== "ALL" ||
+    selectedSeasons.length > 0 ||
     formality !== "ALL" ||
     color !== "ALL" ||
+    assetTier !== "ALL" ||
     archived !== "false";
 
   const paddedCount = String(totalCount).padStart(3, "0");
 
   const FilterControls = (
     <div className="space-y-5">
-      {/* Search inside rail */}
       <div>
         <label className="block font-mono text-[10px] font-bold uppercase text-[#525252] mb-1.5">
           SEARCH
@@ -133,7 +139,7 @@ function ClosetInner() {
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="NAME, TAG, BRAND..."
-            className="brutal-input w-full h-9 pl-8 pr-2 font-mono text-xs uppercase placeholder:text-[#525252]"
+            className="brutal-input w-full h-10 pl-8 pr-2 font-mono text-xs uppercase placeholder:text-[#525252]"
           />
         </div>
       </div>
@@ -145,7 +151,7 @@ function ClosetInner() {
           <button
             type="button"
             onClick={() => setCategory("ALL")}
-            className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-bold uppercase border-r-2 border-b-2 border-[#0A0A0A] ${
+            className={`w-full flex items-center justify-between px-2.5 py-2 text-xs font-bold uppercase border-r-2 border-b-2 border-[#0A0A0A] ${
               category === "ALL" ? "bg-[#0A0A0A] text-[#F3F3EE]" : "bg-white hover:bg-[#EAEAE3]"
             }`}
           >
@@ -159,7 +165,7 @@ function ClosetInner() {
               key={cat}
               type="button"
               onClick={() => setCategory(cat)}
-              className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs font-bold uppercase border-r-2 border-b-2 border-[#0A0A0A] ${
+              className={`w-full flex items-center justify-between px-2.5 py-2 text-xs font-bold uppercase border-r-2 border-b-2 border-[#0A0A0A] ${
                 category === cat ? "bg-[#0A0A0A] text-[#F3F3EE]" : "bg-white hover:bg-[#EAEAE3]"
               }`}
             >
@@ -172,31 +178,52 @@ function ClosetInner() {
         </div>
       </div>
 
-      {/* Season */}
+      {/* Asset Tier */}
       <div>
-        <p className="font-mono text-[10px] font-bold uppercase text-[#525252] mb-1.5">SEASON</p>
-        <div className="grid grid-cols-5 gap-1">
-          <button
-            type="button"
-            onClick={() => setSeason("ALL")}
-            className={`h-8 border-2 border-[#0A0A0A] font-mono text-[10px] font-bold uppercase ${
-              season === "ALL" ? "bg-[#0A0A0A] text-white" : "bg-white hover:bg-[#EAEAE3]"
-            }`}
-          >
-            ALL
-          </button>
-          {SEASONS.map((s) => (
+        <p className="font-mono text-[10px] font-bold uppercase text-[#525252] mb-1.5">ASSET TIER</p>
+        <div className="grid grid-cols-3 gap-1">
+          {[
+            { id: "ALL", label: "ALL" },
+            { id: "FREE_CUTOUT", label: "CUTOUT" },
+            { id: "AI_STUDIO", label: "STUDIO" },
+          ].map((opt) => (
             <button
-              key={s}
+              key={opt.id}
               type="button"
-              onClick={() => setSeason(season === s ? "ALL" : s)}
-              className={`h-8 border-2 border-[#0A0A0A] font-mono text-[10px] font-bold uppercase ${
-                season === s ? "bg-[#FF3B00] text-[#0A0A0A]" : "bg-white hover:bg-[#EAEAE3]"
+              onClick={() => setAssetTier(opt.id)}
+              className={`h-9 border-2 border-[#0A0A0A] font-mono text-[10px] font-bold uppercase ${
+                assetTier === opt.id ? "bg-[#FF3B00] text-[#0A0A0A]" : "bg-white hover:bg-[#EAEAE3]"
               }`}
             >
-              {SEASON_LABELS[s]}
+              {opt.label}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* Multi-Select Seasons */}
+      <div>
+        <p className="font-mono text-[10px] font-bold uppercase text-[#525252] mb-1.5">SEASONS</p>
+        <div className="grid grid-cols-4 gap-1">
+          {SEASONS.map((s) => {
+            const active = selectedSeasons.includes(s);
+            return (
+              <button
+                key={s}
+                type="button"
+                onClick={() =>
+                  setSelectedSeasons(
+                    active ? selectedSeasons.filter((x) => x !== s) : [...selectedSeasons, s]
+                  )
+                }
+                className={`h-9 border-2 border-[#0A0A0A] font-mono text-[10px] font-bold uppercase ${
+                  active ? "bg-[#FF3B00] text-[#0A0A0A]" : "bg-white hover:bg-[#EAEAE3]"
+                }`}
+              >
+                {SEASON_LABELS[s]}
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -208,7 +235,7 @@ function ClosetInner() {
         <select
           value={formality}
           onChange={(e) => setFormality(e.target.value)}
-          className="brutal-input w-full h-9 px-2 font-mono text-xs font-bold uppercase"
+          className="brutal-input w-full h-10 px-2 font-mono text-xs font-bold uppercase"
         >
           <option value="ALL">ALL FORMALITIES</option>
           {FORMALITIES.map((f) => (
@@ -219,7 +246,7 @@ function ClosetInner() {
         </select>
       </div>
 
-      {/* Canonical 16-Color Swatches */}
+      {/* Canonical 17-Color Swatches */}
       <div>
         <div className="flex items-center justify-between mb-1.5">
           <p className="font-mono text-[10px] font-bold uppercase text-[#525252]">COLOR</p>
@@ -233,22 +260,27 @@ function ClosetInner() {
             </button>
           )}
         </div>
-        <div className="grid grid-cols-8 gap-1.5">
+        <div className="grid grid-cols-6 gap-1.5">
           {CANONICAL_COLORS.map((c) => {
-            const active = color.toLowerCase() === c.name.toLowerCase();
+            const active = color.toUpperCase() === c.name;
             return (
               <button
                 key={c.name}
                 type="button"
-                title={c.name}
-                aria-label={c.name}
+                title={c.label}
+                aria-label={c.label}
                 onClick={() => setColor(active ? "ALL" : c.name)}
                 className={`w-full aspect-square border-2 transition-transform ${
                   active
                     ? "border-[#FF3B00] scale-110 shadow-[2px_2px_0px_#0A0A0A]"
                     : "border-[#0A0A0A]"
                 }`}
-                style={{ backgroundColor: c.hex }}
+                style={{
+                  background:
+                    c.name === "MULTICOLOR"
+                      ? "linear-gradient(135deg,#FF3B00 0%,#FFD600 35%,#00C853 70%,#2F66A9 100%)"
+                      : c.hex,
+                }}
               />
             );
           })}
@@ -263,18 +295,19 @@ function ClosetInner() {
         <select
           value={sort}
           onChange={(e) => setSort(e.target.value)}
-          className="brutal-input w-full h-9 px-2 font-mono text-xs font-bold uppercase"
+          className="brutal-input w-full h-10 px-2 font-mono text-xs font-bold uppercase"
         >
           <option value="newest">NEWEST FIRST</option>
-          <option value="oldest">OLDEST FIRST</option>
-          <option value="name">NAME (A–Z)</option>
           <option value="category">CATEGORY</option>
+          <option value="color">COLOR</option>
+          <option value="brand">BRAND</option>
+          <option value="name">NAME (A–Z)</option>
         </select>
 
         <button
           type="button"
           onClick={() => setArchived(archived === "true" ? "false" : "true")}
-          className={`w-full h-9 px-2.5 border-2 border-[#0A0A0A] flex items-center justify-between font-mono text-xs font-bold uppercase ${
+          className={`w-full h-10 px-2.5 border-2 border-[#0A0A0A] flex items-center justify-between font-mono text-xs font-bold uppercase ${
             archived === "true" ? "bg-[#0A0A0A] text-[#F3F3EE]" : "bg-white hover:bg-[#EAEAE3]"
           }`}
         >
@@ -289,7 +322,7 @@ function ClosetInner() {
           <button
             type="button"
             onClick={clearFilters}
-            className="w-full h-8 border-2 border-[#0A0A0A] bg-[#EAEAE3] hover:bg-[#FF3B00] font-mono text-[11px] font-bold uppercase"
+            className="w-full h-9 border-2 border-[#0A0A0A] bg-[#EAEAE3] hover:bg-[#FF3B00] font-mono text-[11px] font-bold uppercase"
           >
             [CLEAR FILTERS]
           </button>
@@ -299,7 +332,7 @@ function ClosetInner() {
   );
 
   return (
-    <div className="flex min-h-[calc(100dvh-4rem)]">
+    <div className="flex min-h-[calc(100dvh-4rem)] w-full max-w-full overflow-x-hidden">
       {/* Desktop Persistent Left Filter Rail (260px) */}
       <aside className="hidden lg:block w-[260px] shrink-0 border-r-2 border-[#0A0A0A] bg-[#F3F3EE] p-4 sticky top-16 h-[calc(100dvh-4rem)] overflow-y-auto">
         <div className="flex items-center justify-between pb-3 mb-4 border-b-2 border-[#0A0A0A]">
@@ -311,9 +344,8 @@ function ClosetInner() {
 
       {/* Main Grid Region */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Status / Mobile Chips Header */}
-        <div className="border-b-2 border-[#0A0A0A] bg-[#FFFFFF] px-3 lg:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
+        <div className="border-b-2 border-[#0A0A0A] bg-white px-3 lg:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
             <h1 className="text-sm lg:text-base font-bold uppercase tracking-tight">
               {archived === "true" ? "ARCHIVE" : "CLOSET"}
             </h1>
@@ -321,7 +353,7 @@ function ClosetInner() {
             {activeJobsCount > 0 && (
               <span className="inline-flex items-center gap-1.5 px-2 py-0.5 border-2 border-[#0A0A0A] bg-[#FFD600] font-mono text-[10px] font-bold uppercase">
                 <span className="w-2 h-2 bg-[#0A0A0A] animate-status-pulse" />
-                PROCESSING [{activeJobsCount}]
+                TAGGING [{activeJobsCount}]
               </span>
             )}
           </div>
@@ -331,7 +363,7 @@ function ClosetInner() {
               type="button"
               onClick={() => void fetchGarments(false)}
               title="Refresh"
-              className="h-8 px-2 border-2 border-[#0A0A0A] bg-white hover:bg-[#EAEAE3] flex items-center gap-1 font-mono text-[10px] font-bold uppercase"
+              className="min-h-[36px] px-2.5 border-2 border-[#0A0A0A] bg-white hover:bg-[#EAEAE3] flex items-center gap-1 font-mono text-[10px] font-bold uppercase"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
               <span className="hidden sm:inline">SYNC</span>
@@ -339,7 +371,7 @@ function ClosetInner() {
             <button
               type="button"
               onClick={() => setMobileFilterOpen(true)}
-              className="lg:hidden h-8 px-2.5 border-2 border-[#0A0A0A] bg-white flex items-center gap-1 font-mono text-[10px] font-bold uppercase"
+              className="lg:hidden min-h-[36px] px-2.5 border-2 border-[#0A0A0A] bg-white flex items-center gap-1 font-mono text-[10px] font-bold uppercase"
             >
               <Filter className="w-3.5 h-3.5" />
               <span>FILTER{hasFilters ? " *" : ""}</span>
@@ -352,7 +384,7 @@ function ClosetInner() {
           <button
             type="button"
             onClick={() => setCategory("ALL")}
-            className={`shrink-0 h-8 px-3 border-2 border-[#0A0A0A] font-mono text-[11px] font-bold uppercase ${
+            className={`shrink-0 min-h-[36px] px-3 border-2 border-[#0A0A0A] font-mono text-[11px] font-bold uppercase ${
               category === "ALL" ? "bg-[#0A0A0A] text-[#F3F3EE]" : "bg-white"
             }`}
           >
@@ -363,7 +395,7 @@ function ClosetInner() {
               key={cat}
               type="button"
               onClick={() => setCategory(cat)}
-              className={`shrink-0 h-8 px-3 border-2 border-[#0A0A0A] font-mono text-[11px] font-bold uppercase ${
+              className={`shrink-0 min-h-[36px] px-3 border-2 border-[#0A0A0A] font-mono text-[11px] font-bold uppercase ${
                 category === cat ? "bg-[#FF3B00] text-[#0A0A0A]" : "bg-white"
               }`}
             >
@@ -380,15 +412,15 @@ function ClosetInner() {
                 key={idx}
                 className="border-r-2 border-b-2 border-[#0A0A0A] bg-white p-2.5 space-y-2"
               >
-                <div className="aspect-[4/5] bg-[#EAEAE3] border border-[#0A0A0A]/20 animate-pulse" />
+                <div className="aspect-square bg-[#EAEAE3] border border-[#0A0A0A]/20 animate-pulse" />
                 <div className="h-3 w-3/4 bg-[#EAEAE3] animate-pulse" />
                 <div className="h-2.5 w-1/2 bg-[#EAEAE3] animate-pulse" />
               </div>
             ))}
           </div>
         ) : items.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-            <div className="brutal-card max-w-md w-full p-8 bg-white space-y-4">
+          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+            <div className="brutal-card max-w-md w-full p-7 bg-white space-y-4">
               <p className="font-mono text-xs text-[#525252] uppercase">[000 ITEMS MATCHED]</p>
               <h2 className="text-xl font-bold uppercase tracking-tight">
                 {hasFilters ? "NO GARMENTS FOUND" : "YOUR CLOSET IS EMPTY"}
@@ -396,18 +428,18 @@ function ClosetInner() {
               <p className="font-mono text-xs text-[#525252]">
                 {hasFilters
                   ? "Adjust or clear your active filters to see more garments."
-                  : "Photograph your clothes or bulk import images to build your uniform studio catalog."}
+                  : "Snap clothes on your phone or bulk-import up to 20 photos for unlimited free in-browser cutouts."}
               </p>
               <div className="flex flex-wrap gap-2 justify-center pt-2">
                 {hasFilters ? (
-                  <button type="button" onClick={clearFilters} className="brutal-btn h-10 px-4 text-xs">
+                  <button type="button" onClick={clearFilters} className="brutal-btn h-11 px-4 text-xs">
                     [CLEAR FILTERS]
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setCaptureOpen(true)}
-                    className="brutal-btn-accent h-10 px-5 flex items-center gap-1.5 text-xs"
+                    className="brutal-btn-accent h-11 px-5 flex items-center gap-1.5 text-xs"
                   >
                     <Plus className="w-4 h-4 stroke-[2.5]" />
                     <span>[+ ADD FIRST GARMENT]</span>
@@ -419,23 +451,25 @@ function ClosetInner() {
         ) : (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
             {items.map((g, idx) => {
-              const status = STATUS_COLORS[g.processingStatus as ProcessingStatus] ?? STATUS_COLORS.READY;
+              const status =
+                STATUS_COLORS[g.processingStatus as ProcessingStatus] ?? STATUS_COLORS.READY;
               const isProcessing =
                 g.processingStatus === "QUEUED" ||
-                g.processingStatus === "NORMALIZING" ||
-                g.processingStatus === "TAGGING";
-              const displayImg = g.processedImageUrl ?? g.originalImageUrl;
+                g.processingStatus === "TAGGING" ||
+                g.processingStatus === "REMAKING";
+              const isStudioUpgraded =
+                g.assetTier === "AI_STUDIO_PUTER" || g.assetTier === "AI_STUDIO_CREDITS";
 
               return (
                 <Link
                   key={g.id}
                   href={`/garments/${g.id}`}
-                  className="group flex flex-col border-r-2 border-b-2 border-[#0A0A0A] bg-white hover:bg-[#FFFBF7] transition-colors"
+                  className="group flex flex-col border-r-2 border-b-2 border-[#0A0A0A] bg-white hover:bg-[#FFFBF7] transition-colors min-w-0"
                 >
-                  {/* Fixed aspect-ratio Studio Garment Tile */}
-                  <div className="relative aspect-[4/5] bg-[#EAEAE3] border-b-2 border-[#0A0A0A] overflow-hidden p-2">
+                  {/* Fixed aspect-square Studio Garment Tile */}
+                  <div className="relative aspect-square bg-[#EAEAE3] border-b-2 border-[#0A0A0A] overflow-hidden p-2">
                     <img
-                      src={displayImg}
+                      src={g.activeImageUrl}
                       alt={g.name}
                       loading="lazy"
                       className={`w-full h-full object-contain transition-transform duration-150 group-hover:scale-[1.03] ${
@@ -443,13 +477,11 @@ function ClosetInner() {
                       }`}
                     />
 
-                    {/* Index tag */}
                     <span className="absolute top-1.5 left-1.5 font-mono text-[9px] font-bold px-1 py-0.5 bg-white/90 border border-[#0A0A0A]">
                       #{String(idx + 1).padStart(3, "0")}
                     </span>
 
-                    {/* Status Badge (only prominent when not READY) */}
-                    {g.processingStatus !== "READY" && (
+                    {g.processingStatus !== "READY" ? (
                       <span
                         className={`absolute top-1.5 right-1.5 font-mono text-[9px] font-bold px-1.5 py-0.5 border border-[#0A0A0A] flex items-center gap-1 ${
                           isProcessing ? "animate-status-pulse" : ""
@@ -459,9 +491,17 @@ function ClosetInner() {
                         {g.processingStatus === "FAILED" && <AlertTriangle className="w-2.5 h-2.5" />}
                         {status.label}
                       </span>
-                    )}
+                    ) : isStudioUpgraded ? (
+                      <span className="absolute top-1.5 right-1.5 font-mono text-[8px] font-bold px-1 py-0.5 border border-[#0A0A0A] bg-[#FF3B00] text-[#0A0A0A] inline-flex items-center gap-0.5">
+                        <Sparkles className="w-2.5 h-2.5" />
+                        STUDIO
+                      </span>
+                    ) : g.assetTier === "RAW" ? (
+                      <span className="absolute top-1.5 right-1.5 font-mono text-[8px] font-bold px-1 py-0.5 border border-[#0A0A0A] bg-[#FFD600] text-[#0A0A0A]">
+                        RAW
+                      </span>
+                    ) : null}
 
-                    {/* Color Swatch Chip */}
                     <span
                       title={g.primaryColor}
                       className="absolute bottom-1.5 right-1.5 w-3.5 h-3.5 border border-[#0A0A0A]"
@@ -476,8 +516,8 @@ function ClosetInner() {
                   </div>
 
                   {/* Metadata Footer */}
-                  <div className="p-2.5 space-y-1 flex-1 flex flex-col justify-between">
-                    <div>
+                  <div className="p-2.5 space-y-1 flex-1 flex flex-col justify-between min-w-0">
+                    <div className="min-w-0">
                       <p className="font-mono text-[10px] text-[#525252] uppercase truncate">
                         {g.category} {g.subcategory ? `// ${g.subcategory}` : ""}
                       </p>
@@ -489,7 +529,10 @@ function ClosetInner() {
                     <div className="flex items-center justify-between pt-1.5 font-mono text-[10px] text-[#525252] uppercase">
                       <span className="truncate">{g.primaryColor}</span>
                       <span className="shrink-0 ml-1">
-                        {g.seasons.map((s) => SEASON_LABELS[s as keyof typeof SEASON_LABELS] ?? s).slice(0, 2).join("/")}
+                        {g.seasons
+                          .map((s) => SEASON_LABELS[s as keyof typeof SEASON_LABELS] ?? s)
+                          .slice(0, 2)
+                          .join("/")}
                       </span>
                     </div>
                   </div>
@@ -514,7 +557,7 @@ function ClosetInner() {
               <button
                 type="button"
                 onClick={() => setMobileFilterOpen(false)}
-                className="w-8 h-8 border-2 border-[#0A0A0A] flex items-center justify-center bg-white"
+                className="w-10 h-10 border-2 border-[#0A0A0A] flex items-center justify-center bg-white"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -524,7 +567,7 @@ function ClosetInner() {
               <button
                 type="button"
                 onClick={() => setMobileFilterOpen(false)}
-                className="brutal-btn-accent w-full h-10 text-xs"
+                className="brutal-btn-accent w-full h-11 text-xs"
               >
                 APPLY FILTERS
               </button>

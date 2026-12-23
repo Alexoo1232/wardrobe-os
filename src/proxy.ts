@@ -1,9 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import {
-  isAuthEnabled,
+  isDevAuthBypassActive,
   SESSION_COOKIE_NAME,
-  verifySessionToken,
-  warnIfProductionAuthUnset,
+  verifySessionPayload,
+  warnIfProductionSecretUnset,
 } from "@/lib/auth/session";
 
 const PUBLIC_EXACT_PATHS = new Set([
@@ -12,7 +12,10 @@ const PUBLIC_EXACT_PATHS = new Set([
   "/favicon.ico",
   "/api/health",
   "/api/auth/login",
+  "/api/auth/register",
+  "/api/auth/logout",
   "/api/auth/status",
+  "/api/billing/webhook",
 ]);
 
 const PUBLIC_PREFIXES = ["/_next/", "/icons/"];
@@ -23,16 +26,16 @@ function isPublicPath(pathname: string): boolean {
 }
 
 export async function proxy(request: NextRequest): Promise<NextResponse> {
-  warnIfProductionAuthUnset();
+  warnIfProductionSecretUnset();
 
   const { pathname, search } = request.nextUrl;
-  if (isPublicPath(pathname) || !isAuthEnabled()) {
+  if (isPublicPath(pathname) || isDevAuthBypassActive()) {
     return NextResponse.next();
   }
 
   const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const authenticated = await verifySessionToken(token);
-  if (authenticated) {
+  const payload = await verifySessionPayload(token);
+  if (payload) {
     return NextResponse.next();
   }
 

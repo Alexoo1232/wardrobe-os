@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  ASSET_TIERS,
   FORMALITIES,
   GARMENT_CATEGORIES,
   LAYOUT_MODES,
@@ -15,6 +16,7 @@ export const GarmentCategorySchema = z.enum(GARMENT_CATEGORIES);
 export const OutfitSlotSchema = z.enum(OUTFIT_SLOTS);
 export const SeasonSchema = z.enum(SEASONS);
 export const FormalitySchema = z.enum(FORMALITIES);
+export const AssetTierSchema = z.enum(ASSET_TIERS);
 export const OutfitSourceSchema = z.enum(OUTFIT_SOURCES);
 export const LayoutModeSchema = z.enum(LAYOUT_MODES);
 
@@ -37,10 +39,10 @@ export const GarmentUpdateSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(32)).max(20).optional(),
   notes: z.string().trim().max(1000).nullable().optional(),
   isArchived: z.boolean().optional(),
+  activeAsset: z.enum(["ORIGINAL", "CUTOUT", "STUDIO"]).optional(),
 });
 
-export const ReprocessSchema = z.object({
-  mode: z.enum(["FULL", "NORMALIZE_ONLY", "TAG_ONLY"]).default("FULL"),
+export const StudioRemakeRequestSchema = z.object({
   hint: z
     .string()
     .trim()
@@ -131,10 +133,12 @@ export type AiTaggingResult = z.infer<typeof AiTaggingResultSchema> & {
 };
 
 export const AiOutfitProposalSchema = z.object({
-  name: z.string().trim().min(1).max(100),
+  title: z.string().trim().min(1).max(100).optional(),
+  name: z.string().trim().min(1).max(100).optional(),
   occasion: z.string().trim().max(60).optional(),
   seasons: z.array(SeasonSchema).max(4).default(["SPRING", "AUTUMN"]),
-  rationale: z.string().trim().min(1).max(600),
+  aiRationale: z.string().trim().min(1).max(600).optional(),
+  rationale: z.string().trim().min(1).max(600).optional(),
   items: z
     .array(
       z.object({
@@ -171,6 +175,7 @@ export function serializeJsonArray(values: string[] | undefined): string {
 
 export interface GarmentDTO {
   id: string;
+  userId: string;
   name: string;
   category: string;
   subcategory: string | null;
@@ -184,7 +189,12 @@ export interface GarmentDTO {
   tags: string[];
   notes: string | null;
   originalImageUrl: string;
+  cutoutImageUrl: string | null;
+  studioImageUrl: string | null;
+  activeImageUrl: string;
+  /** Backwards-compatible alias pointing to active studio/cutout image */
   processedImageUrl: string | null;
+  assetTier: string;
   processingStatus: string;
   processingError: string | null;
   isArchived: boolean;
@@ -206,6 +216,7 @@ export interface OutfitItemDTO {
 
 export interface OutfitDTO {
   id: string;
+  userId: string;
   name: string;
   occasion: string | null;
   seasons: string[];
@@ -221,8 +232,10 @@ export interface OutfitDTO {
 
 export function serializeGarment(g: Garment): GarmentDTO {
   const canonical = normalizeColorName(g.primaryColor);
+  const processed = g.studioImageUrl ?? g.cutoutImageUrl ?? null;
   return {
     id: g.id,
+    userId: g.userId,
     name: g.name,
     category: g.category,
     subcategory: g.subcategory,
@@ -236,7 +249,11 @@ export function serializeGarment(g: Garment): GarmentDTO {
     tags: parseJsonArray(g.tags),
     notes: g.notes,
     originalImageUrl: g.originalImageUrl,
-    processedImageUrl: g.processedImageUrl,
+    cutoutImageUrl: g.cutoutImageUrl,
+    studioImageUrl: g.studioImageUrl,
+    activeImageUrl: g.activeImageUrl || processed || g.originalImageUrl,
+    processedImageUrl: processed,
+    assetTier: g.assetTier,
     processingStatus: g.processingStatus,
     processingError: g.processingError,
     isArchived: g.isArchived,
@@ -250,6 +267,7 @@ export function serializeOutfit(
 ): OutfitDTO {
   return {
     id: o.id,
+    userId: o.userId,
     name: o.name,
     occasion: o.occasion,
     seasons: parseJsonArray(o.seasons),

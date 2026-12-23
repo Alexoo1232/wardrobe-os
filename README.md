@@ -1,49 +1,43 @@
 # WARDROBE//OS
 
-Neo-Brutalist digital wardrobe, AI garment studio, outfit composer (`SLOTS` + `CANVAS`), and outfit generator built with **Next.js 16 (App Router)**, **TypeScript (`strict: true`)**, **Prisma 6 (SQLite)**, **Tailwind CSS v4**, and **`@google/genai`**.
+Public, multi-user, zero-server-GPU Neo-Brutalist digital wardrobe and outfit studio built with **Next.js 16 (App Router)**, **TypeScript (`strict: true`)**, **Prisma 6 (SQLite / PostgreSQL)**, **Tailwind CSS v4**, **`rembg-webgpu`**, **`@heyputer/puter.js`**, and **`@google/genai`**.
+
+## Hybrid Architecture Highlights
+
+- **Tier 1 — Unlimited Free In-Browser Cutouts (\$0 server GPU):** Uses `rembg-webgpu` (`WebGPU FP16` → `WebGPU FP32` → `WASM FP32`) directly on the user's phone or desktop to remove backgrounds, crop to `alpha > 12`, and center onto uniform `1024×1024` transparent RGBA PNGs with 10% breathing margin. Zero server ONNX packages (`@imgly/*` are not installed).
+- **Tier 2 — Dual-Mode AI Studio Steam & Remake:** Controlled via `NEXT_PUBLIC_STUDIO_REMAKE_MODE`:
+  - `puter` *(default)*: Zero-budget user-pays flow via `@heyputer/puter.js` (`google/gemini-nano-banana-3` with fallback to `gemini-nano-banana-3`).
+  - `credits`: Monetized server-side flow backed by an atomic reserve-before-call credit ledger (`CreditTransaction`), auto-refund on failure, pluggable `NanoBanana3Provider` / `Flux2KleinProvider`, and idempotent Polar.sh / Paddle / Stripe webhooks.
+  - `hybrid`: Offers both Free via Puter Account and 1 Studio Credit side by side.
+- **Multi-User Isolation:** Every DB query (`Garment`, `Outfit`, `CreditTransaction`) and every media read/write (`/api/media/{userId}/{originals|cutouts|studio|previews}/...`) is strictly scoped to `session.user.id`. `DEV_AUTH_BYPASS=true` is hard-blocked whenever `NODE_ENV === "production"`.
+- **Direct-to-R2 / S3 Presigned Uploads:** Set `STORAGE_DRIVER=s3` with Cloudflare R2 or AWS S3 credentials so bulk mobile uploads go directly via `POST /api/uploads/presign`, bypassing serverless body limits.
 
 ## Quick Start (Local)
 
-1. Install dependencies:
-   ```bash
-   npm install
-   ```
-2. Configure `.env` (already seeded from `.env.example` with `AI_MOCK_MODE="true"` for offline exploration):
-   ```bash
-   GEMINI_API_KEY="your-key-here"   # required when AI_MOCK_MODE="false"
-   AI_MOCK_MODE="false"             # "true" uses deterministic mock studio flat-lays
-   APP_PASSCODE=""                  # leave empty to bypass auth in local dev
-   SESSION_SECRET="long-random-str" # independent secret for HMAC-signed session cookies
-   ```
-3. Initialize SQLite database (`./data/wardrobe.db` with WAL mode):
-   ```bash
-   npm run db:generate
-   npm run db:push
-   ```
-4. *(Optional)* Load 12 studio sample garments & 3 sample outfits:
-   ```bash
-   npm run db:seed
-   ```
-5. Start the dev server:
-   ```bash
-   npm run dev
-   ```
-
-## Production Docker Deployment
-
-The Dockerfile uses **`node:22-bookworm-slim`** (never Alpine/musl) so `sharp` and `@imgly/background-removal-node` (`onnxruntime-node`) native binaries and ONNX/WASM assets work reliably.
-
 ```bash
-docker compose up --build -d
+npm install
+npx prisma generate
+npx prisma db push
+npm run db:seed   # optional: seeds demo user (5 credits), 12 sample garments, 3 outfits
+npm run dev
 ```
 
-- The entire `./data` directory is mounted to `/app/data`, preserving `/app/data/wardrobe.db`, its `-wal`/`-shm` sidecars, and all private uploads under `/app/data/uploads/{originals,processed,previews}`.
-- Always set `APP_PASSCODE` and a strong random `SESSION_SECRET` when exposing publicly. The server logs a loud warning if `APP_PASSCODE` is unset with `NODE_ENV=production`.
+## Verification Commands
 
-## Security & Architecture Highlights
+```bash
+npx tsc --noEmit
+npm run lint
+npm test
+npm run build
+```
 
-- **Private Storage:** Uploads live strictly outside `public/` under `DATA_DIR/uploads/{originals,processed,previews}` and are served only through `/api/media/[...path]` with `path.resolve` prefix validation and `Cache-Control: private, max-age=86400`.
-- **Defense-in-Depth Auth:** Enforced in both Next.js 16 `src/proxy.ts` and every `/api/*` and `/api/media/*` route handler (`crypto.timingSafeEqual` passcode verification, HMAC-SHA256 cookies, IP rate limiting, `Secure` flag conditional on HTTPS).
-- **AI Pipeline:** Category-aware normalization prompts onto neutral `#DCDCDC` studio gray with ~10% margin, pluggable `BackgroundRemover` (`@imgly/background-removal-node` with `sharp` border flood-fill fallback), exponential backoff on 429/transient errors, and immediate persistence of `processedImageUrl` before Step 2 vision tagging.
-- **Database Portability:** Standard relational Prisma schema (`Garment`, `Outfit`, `OutfitItem`). To migrate to PostgreSQL / Supabase, switch `provider = "postgresql"` in `prisma/schema.prisma`, update `DATABASE_URL`, and run Prisma migrations.
-- **Storage Portability:** Abstracted behind `StorageService` in `src/lib/storage/` (`LocalStorageAdapter` default, `S3StorageAdapter` stub ready for S3/R2).
+## Environment Variables
+
+See [.env.example](.env.example) for the full documented list:
+- `DATABASE_URL`, `DATA_DIR`
+- `STORAGE_DRIVER` (`"local"` | `"s3"`), `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION`
+- `DEV_AUTH_BYPASS` (`"true"` locally only), `SESSION_SECRET`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+- `NEXT_PUBLIC_STUDIO_REMAKE_MODE` (`"puter"` | `"credits"` | `"hybrid"`), `NEXT_PUBLIC_PUTER_IMAGE_MODEL`
+- `STUDIO_SERVER_PROVIDER` (`"nano-banana-3"` | `"flux-2-klein"`), `GEMINI_API_KEY`, `AI_IMAGE_MODEL`, `AI_TEXT_MODEL`, `FLUX_API_URL`, `FLUX_API_KEY`
+- `AI_MOCK_MODE`, `BILLING_MOCK_MODE`, `PAYMENT_PROVIDER` (`"polar"` | `"paddle"` | `"stripe"`), `PAYMENT_API_KEY`, `PAYMENT_WEBHOOK_SECRET`
+- `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` (optional sliding-window rate limiter)

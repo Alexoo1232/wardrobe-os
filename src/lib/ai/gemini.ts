@@ -124,7 +124,7 @@ function getConfiguredImageSize(): string {
   return process.env.AI_IMAGE_SIZE?.trim() || "1K";
 }
 
-function useNativeTransparency(): boolean {
+function isNativeTransparencyEnabled(): boolean {
   return process.env.AI_NATIVE_TRANSPARENCY !== "false";
 }
 
@@ -261,7 +261,7 @@ export class GeminiAiProvider implements AiProvider {
     const ai = this.getClient();
     const primary = process.env.AI_IMAGE_MODEL?.trim() || "gemini-nano-banana-3";
     const fallback = process.env.AI_IMAGE_FALLBACK_MODEL?.trim() || "gemini-nano-banana-2.1";
-    const nativeAlpha = useNativeTransparency();
+    const nativeAlpha = isNativeTransparencyEnabled();
     const shrunk = await shrinkForApiInput(input.imageBuffer, 1024);
 
     return this.withModelFallback("image", primary, fallback, async (model) => {
@@ -334,7 +334,7 @@ export class GeminiAiProvider implements AiProvider {
   ): Promise<{ jobName: string; model: string }> {
     const ai = this.getClient();
     const model = process.env.AI_IMAGE_MODEL?.trim() || "gemini-nano-banana-3";
-    const nativeAlpha = useNativeTransparency();
+    const nativeAlpha = isNativeTransparencyEnabled();
     const config = buildImageGenConfig({
       includeNativeAlpha: nativeAlpha,
       includeThinking: true,
@@ -518,7 +518,13 @@ export class GeminiAiProvider implements AiProvider {
           `AI stylist response failed validation: ${parsed.error.issues.map((i) => i.message).join("; ")}`
         );
       }
-      return parsed.data.proposals;
+      return parsed.data.proposals.map((p, idx) => ({
+        name: p.title ?? p.name ?? `Editorial Look 0${idx + 1}`,
+        occasion: p.occasion,
+        seasons: p.seasons,
+        rationale: p.aiRationale ?? p.rationale ?? "Balanced proportion and color harmony.",
+        items: p.items,
+      }));
     });
   }
 }

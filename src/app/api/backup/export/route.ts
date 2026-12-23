@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireApiAuth } from "@/lib/auth/guard";
+import { requireUser } from "@/lib/auth/guard";
 import { ensureSqlitePragmas, prisma } from "@/lib/db";
 import { getUsageSummary } from "@/lib/ai/usage";
 import { buildZipArchive, type ZipEntry } from "@/lib/backup/zip";
@@ -7,20 +7,22 @@ import { serializeGarment, serializeOutfit } from "@/lib/domain/schemas";
 import { getStorageService, parseMediaUrl } from "@/lib/storage";
 
 export async function GET(request: Request): Promise<NextResponse> {
-  const authError = await requireApiAuth(request);
-  if (authError) return authError;
+  const auth = await requireUser(request);
+  if (auth.error) return auth.error;
   await ensureSqlitePragmas();
 
+  const userId = auth.user.id;
   const { searchParams } = new URL(request.url);
   const includeOriginals = searchParams.get("includeOriginals") === "true";
 
   const [garments, outfits, usage] = await Promise.all([
-    prisma.garment.findMany({ orderBy: { createdAt: "asc" } }),
+    prisma.garment.findMany({ where: { userId }, orderBy: { createdAt: "asc" } }),
     prisma.outfit.findMany({
+      where: { userId },
       include: { items: { include: { garment: true } } },
       orderBy: { createdAt: "asc" },
     }),
-    getUsageSummary(),
+    getUsageSummary(userId),
   ]);
 
   const storage = getStorageService();
@@ -29,17 +31,18 @@ export async function GET(request: Request): Promise<NextResponse> {
 
   const addMediaFile = async (url: string | null | undefined, folder: string) => {
     const parsed = parseMediaUrl(url);
-    if (!parsed) return;
+    if (!parsed || parsed.userId !== userId) return;
     const zipPath = `${folder}/${parsed.filename}`;
     if (addedPaths.has(zipPath)) return;
-    const data = await storage.read(parsed.bucket, parsed.filename);
+    const data = await storage.read(userId, parsed.bucket, parsed.filename);
     if (!data) return;
     addedPaths.add(zipPath);
     entries.push({ name: zipPath, data });
   };
 
   for (const g of garments) {
-    await addMediaFile(g.processedImageUrl, "processed");
+    await addMediaFile(g.cutoutImageUrl, "cutouts");
+    await addMediaFile(g.studioImageUrl, "studio");
     if (includeOriginals) {
       await addMediaFile(g.originalImageUrl, "originals");
     }
@@ -50,8 +53,9 @@ export async function GET(request: Request): Promise<NextResponse> {
 
   const metadata = {
     app: "WARDROBE//OS",
-    backupVersion: 1,
+    backupVersion: 2,
     exportedAt: new Date().toISOString(),
+    userEmail: auth.user.email,
     includeOriginals,
     counts: {
       garments: garments.length,

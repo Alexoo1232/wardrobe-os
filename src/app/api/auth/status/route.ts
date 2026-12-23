@@ -1,23 +1,31 @@
 import { NextResponse } from "next/server";
+import { getAuthenticatedUser } from "@/lib/auth/guard";
+import { isDevAuthBypassActive, isSupabaseAuthConfigured } from "@/lib/auth/session";
 import {
-  isAuthEnabled,
-  parseCookieValue,
-  SESSION_COOKIE_NAME,
-  verifySessionToken,
-} from "@/lib/auth/session";
+  getPaymentProviderName,
+  getPuterImageModel,
+  getRemakeCreditCost,
+  getStudioRemakeMode,
+  getStudioServerProvider,
+  isBillingMockMode,
+} from "@/lib/auth/types";
 
 export async function GET(request: Request): Promise<NextResponse> {
-  const authEnabled = isAuthEnabled();
-  let authenticated = !authEnabled;
-  if (authEnabled) {
-    const token = parseCookieValue(request.headers.get("cookie"), SESSION_COOKIE_NAME);
-    authenticated = await verifySessionToken(token);
-  }
+  const user = await getAuthenticatedUser(request);
   return NextResponse.json(
     {
-      authEnabled,
-      authenticated,
+      authenticated: Boolean(user),
+      user,
+      devBypass: isDevAuthBypassActive(),
+      supabaseEnabled: isSupabaseAuthConfigured(),
+      remakeMode: getStudioRemakeMode(),
+      puterImageModel: getPuterImageModel(),
+      serverRemakeProvider: getStudioServerProvider(),
+      remakeCreditCost: getRemakeCreditCost(),
+      paymentProvider: getPaymentProviderName(),
+      billingMockMode: isBillingMockMode(),
       mockMode: process.env.AI_MOCK_MODE === "true",
+      storageDriver: (process.env.STORAGE_DRIVER ?? "local").toLowerCase(),
     },
     { headers: { "Cache-Control": "no-store" } }
   );

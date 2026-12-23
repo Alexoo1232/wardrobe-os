@@ -1,5 +1,5 @@
 import { LocalStorageAdapter } from "./local";
-import { S3StorageAdapter } from "./s3";
+import { S3R2StorageAdapter } from "./s3";
 import type { StorageService } from "./types";
 
 declare global {
@@ -7,13 +7,23 @@ declare global {
 }
 
 export function getStorageService(): StorageService {
-  if (!globalThis.__wardrobeStorage) {
-    const driver = (process.env.STORAGE_DRIVER ?? "local").toLowerCase();
+  const driver = (process.env.STORAGE_DRIVER ?? "local").toLowerCase();
+  const desired = driver === "r2" || driver === "s3" ? driver : "local";
+
+  if (!globalThis.__wardrobeStorage || globalThis.__wardrobeStorage.driver !== desired) {
     globalThis.__wardrobeStorage =
-      driver === "s3" ? new S3StorageAdapter() : new LocalStorageAdapter();
+      desired === "r2" || desired === "s3"
+        ? new S3R2StorageAdapter(desired)
+        : new LocalStorageAdapter();
   }
   return globalThis.__wardrobeStorage;
 }
 
-export { getMimeTypeFromFilename, isStorageBucket, isValidStorageFilename, parseMediaUrl } from "./types";
-export type { StorageBucket, StorageService } from "./types";
+export {
+  buildMediaUrl,
+  getMimeTypeFromFilename,
+  isStorageBucket,
+  isValidStorageSegment,
+  parseMediaUrl,
+} from "./types";
+export type { PresignedUploadResult, StorageBucket, StorageService } from "./types";

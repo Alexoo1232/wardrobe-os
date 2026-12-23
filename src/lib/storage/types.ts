@@ -1,41 +1,68 @@
-export const STORAGE_BUCKETS = ["originals", "processed", "previews"] as const;
+export const STORAGE_BUCKETS = ["originals", "cutouts", "studio", "previews"] as const;
 export type StorageBucket = (typeof STORAGE_BUCKETS)[number];
 
 export function isStorageBucket(value: string): value is StorageBucket {
   return (STORAGE_BUCKETS as readonly string[]).includes(value);
 }
 
-export interface StorageService {
-  /** Save bytes under `{bucket}/{filename}` and return the public/API media URL */
-  save(bucket: StorageBucket, filename: string, data: Buffer): Promise<string>;
-  /** Read bytes from `{bucket}/{filename}` or null if missing */
-  read(bucket: StorageBucket, filename: string): Promise<Buffer | null>;
-  /** Delete `{bucket}/{filename}` if it exists */
-  delete(bucket: StorageBucket, filename: string): Promise<void>;
-  /** Delete from a stored media URL like `/api/media/originals/foo.jpg` */
-  deleteByUrl(url: string | null | undefined): Promise<void>;
-  /** Read from a stored media URL like `/api/media/processed/foo.png` */
-  readByUrl(url: string | null | undefined): Promise<Buffer | null>;
-  /** Check existence */
-  exists(bucket: StorageBucket, filename: string): Promise<boolean>;
+const SAFE_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
+
+export function isValidStorageSegment(segment: string): boolean {
+  if (!segment || segment.length > 180) return false;
+  if (segment.includes("..") || segment.includes("/") || segment.includes("\\")) return false;
+  return SAFE_SEGMENT_RE.test(segment);
 }
 
-export function parseMediaUrl(url: string | null | undefined): { bucket: StorageBucket; filename: string } | null {
+export interface PresignedUploadResult {
+  uploadUrl: string;
+  mediaUrl: string;
+  key: string;
+  headers: Record<string, string>;
+  expiresInSeconds: number;
+}
+
+export interface StorageService {
+  readonly driver: "local" | "r2" | "s3";
+  readonly supportsPresignedUploads: boolean;
+  save(userId: string, bucket: StorageBucket, filename: string, data: Buffer): Promise<string>;
+  read(userId: string, bucket: StorageBucket, filename: string): Promise<Buffer | null>;
+  delete(userId: string, bucket: StorageBucket, filename: string): Promise<void>;
+  deleteByUrl(url: string | null | undefined, expectedUserId: string): Promise<void>;
+  readByUrl(url: string | null | undefined, expectedUserId: string): Promise<Buffer | null>;
+  exists(userId: string, bucket: StorageBucket, filename: string): Promise<boolean>;
+  createPresignedUploadUrl?(params: {
+    userId: string;
+    bucket: StorageBucket;
+    filename: string;
+    contentType: string;
+    expiresInSeconds?: number;
+  }): Promise<PresignedUploadResult>;
+}
+
+export interface ParsedMediaUrl {
+  userId: string;
+  bucket: StorageBucket;
+  filename: string;
+}
+
+export function parseMediaUrl(url: string | null | undefined): ParsedMediaUrl | null {
   if (!url || !url.startsWith("/api/media/")) return null;
   const rest = url.slice("/api/media/".length).split("?")[0];
   const parts = rest.split("/");
-  if (parts.length !== 2) return null;
-  const [bucket, filename] = parts;
-  if (!isStorageBucket(bucket) || !isValidStorageFilename(filename)) return null;
-  return { bucket, filename };
+  if (parts.length !== 3) return null;
+  const [userId, bucket, filename] = parts;
+  if (
+    !isValidStorageSegment(userId) ||
+    !isStorageBucket(bucket) ||
+    !isValidStorageSegment(filename)
+  ) {
+    return null;
+  }
+  return { userId, bucket, filename };
 }
 
-const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]+$/;
-
-export function isValidStorageFilename(filename: string): boolean {
-  if (!filename || filename.length > 180) return false;
-  if (filename.includes("..") || filename.includes("/") || filename.includes("\\")) return false;
-  return SAFE_FILENAME_RE.test(filename);
+export function buildMediaUrl(userId: string, bucket: StorageBucket, filename: string): string {
+  return `/api/media/${userId}/${bucket}/${filename}`;
 }
 
 export function getMimeTypeFromFilename(filename: string): string {

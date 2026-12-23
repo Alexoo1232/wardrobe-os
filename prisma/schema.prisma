@@ -7,37 +7,60 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model User {
+  id                 String              @id @default(cuid())
+  email              String              @unique
+  name               String?
+  passwordHash       String?
+  authProvider       String              @default("LOCAL") // LOCAL | SUPABASE
+  externalAuthId     String?             @unique
+  tier               String              @default("FREE")  // FREE | PRO
+  creditBalance      Int                 @default(5)       // One-time starter grant for monetized mode
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+  garments           Garment[]
+  outfits            Outfit[]
+  creditTransactions CreditTransaction[]
+  batchJobs          BatchJob[]
+  aiUsageLogs        AiUsageLog[]
+}
+
 model Garment {
   id                String       @id @default(cuid())
+  userId            String
   name              String
   category          String       // TOP | BOTTOM | OUTERWEAR | FOOTWEAR | ONE_PIECE | ACCESSORY | HEADWEAR
   subcategory       String?
-  primaryColor      String
+  primaryColor      String       // Closed canonical color enum
   colorHex          String?
   secondaryColors   String       // JSON string array
   seasons           String       // JSON string array: ["SPRING", "SUMMER", "AUTUMN", "WINTER"]
   formality         String       // CASUAL | SMART_CASUAL | FORMAL | ATHLETIC | LOUNGEWEAR
   material          String?
   brand             String?
-  tags              String       // JSON string array of custom tags
+  tags              String       // JSON string array
   notes             String?
   originalImageUrl  String
-  processedImageUrl String?      // Transparent RGBA studio PNG
-  processingStatus  String       @default("QUEUED") // QUEUED | NORMALIZING | TAGGING | READY | FAILED
+  cutoutImageUrl    String?      // Free in-browser transparent 1024x1024 RGBA PNG
+  studioImageUrl    String?      // Upgraded AI steamed studio transparent PNG
+  activeImageUrl    String       // Currently displayed asset (studioImageUrl ?? cutoutImageUrl ?? originalImageUrl)
+  assetTier         String       @default("FREE_CUTOUT") // RAW | FREE_CUTOUT | AI_STUDIO_PUTER | AI_STUDIO_CREDITS
+  processingStatus  String       @default("READY")       // QUEUED | TAGGING | REMAKING | READY | FAILED
   processingError   String?
   isArchived        Boolean      @default(false)
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
+
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   outfitItems       OutfitItem[]
 
-  @@index([category])
-  @@index([processingStatus])
-  @@index([isArchived])
-  @@index([primaryColor])
+  @@index([userId, isArchived, category])
+  @@index([userId, createdAt])
 }
 
 model Outfit {
   id          String       @id @default(cuid())
+  userId      String
   name        String
   occasion    String?
   seasons     String       // JSON string array
@@ -45,13 +68,14 @@ model Outfit {
   source      String       @default("MANUAL") // MANUAL | AI_GENERATED | SHUFFLED
   aiRationale String?
   layoutMode  String       @default("SLOTS")  // SLOTS | CANVAS
-  previewUrl  String?
+  previewUrl  String?      // Deterministic server-side sharp composite PNG onto #EAEAE3
   createdAt   DateTime     @default(now())
   updatedAt   DateTime     @updatedAt
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   items       OutfitItem[]
 
-  @@index([source])
-  @@index([createdAt])
+  @@index([userId, createdAt])
 }
 
 model OutfitItem {
@@ -59,8 +83,8 @@ model OutfitItem {
   outfitId  String
   garmentId String
   slot      String  // HEADWEAR | OUTERWEAR | TOP | BOTTOM | ONE_PIECE | FOOTWEAR | ACCESSORY
-  posX      Float   @default(0) // Normalized 0..100 for freeform canvas mode
-  posY      Float   @default(0)
+  posX      Float   @default(50) // Normalized 0..100 inside fixed aspect-ratio stage
+  posY      Float   @default(50)
   scale     Float   @default(1)
   zIndex    Int     @default(1)
 
@@ -71,25 +95,45 @@ model OutfitItem {
   @@index([garmentId])
 }
 
+model CreditTransaction {
+  id                String   @id @default(cuid())
+  userId            String
+  amount            Int      // Positive = grant/purchase/refund, Negative = spend
+  reason            String   // SIGNUP_BONUS | PACK_PURCHASE | STUDIO_REMAKE | REFUND_FAILED_REMAKE | ADMIN_ADJUST
+  garmentId         String?
+  provider          String?  // nano-banana-3 | flux-2-klein | polar | paddle | stripe
+  externalPaymentId String?  @unique // Strict idempotency key for webhooks
+  createdAt         DateTime @default(now())
+
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
 model BatchJob {
   id              String    @id @default(cuid())
+  userId          String
   providerJobName String    @unique
   model           String
-  status          String    @default("RUNNING") // RUNNING | SUCCEEDED | FAILED | CANCELLED | EXPIRED
-  garmentIdsJson  String    // JSON string array of garment IDs in exact request order
+  status          String    @default("RUNNING")
+  garmentIdsJson  String
   itemCount       Int
   error           String?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
   completedAt     DateTime?
 
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
   @@index([status])
   @@index([createdAt])
 }
 
 model AiUsageLog {
   id           String   @id @default(cuid())
-  kind         String   // IMAGE_STANDARD | IMAGE_BATCH | TAG | OUTFIT_STYLE
+  userId       String
+  kind         String   // IMAGE_STANDARD | IMAGE_BATCH | TAG | OUTFIT_STYLE | PUTER_REMAKE
   model        String
   units        Int      @default(1)
   estimatedUsd Float    @default(0)
@@ -98,6 +142,8 @@ model AiUsageLog {
   batchJobId   String?
   createdAt    DateTime @default(now())
 
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
   @@index([kind])
-  @@index([createdAt])
 }

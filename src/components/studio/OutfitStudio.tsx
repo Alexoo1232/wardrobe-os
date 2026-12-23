@@ -135,29 +135,32 @@ export function OutfitStudio({ initialOutfit }: { initialOutfit?: OutfitDTO | nu
   // Hydrate draft handed off from Generator when creating a new outfit
   useEffect(() => {
     if (initialOutfit) return;
-    try {
-      const raw = sessionStorage.getItem(STUDIO_DRAFT_KEY);
-      if (!raw) return;
-      sessionStorage.removeItem(STUDIO_DRAFT_KEY);
-      const draft = JSON.parse(raw) as StudioDraftPayload;
-      if (draft.name) setName(draft.name);
-      if (draft.occasion) setOccasion(draft.occasion);
-      if (draft.seasons?.length) setSeasons(draft.seasons);
-      if (draft.notes) setNotes(draft.notes);
-      if (draft.source) setSource(draft.source);
-      if (draft.aiRationale) setAiRationale(draft.aiRationale);
-      if (draft.layoutMode) setLayoutMode(draft.layoutMode);
-      if (Array.isArray(draft.items) && draft.items.length > 0) {
-        setItems(
-          draft.items.map((it, idx) => ({
-            ...it,
-            key: `${it.garmentId}-${it.slot}-${idx}-${Date.now()}`,
-          }))
-        );
+    const timer = setTimeout(() => {
+      try {
+        const raw = sessionStorage.getItem(STUDIO_DRAFT_KEY);
+        if (!raw) return;
+        sessionStorage.removeItem(STUDIO_DRAFT_KEY);
+        const draft = JSON.parse(raw) as StudioDraftPayload;
+        if (draft.name) setName(draft.name);
+        if (draft.occasion) setOccasion(draft.occasion);
+        if (draft.seasons?.length) setSeasons(draft.seasons);
+        if (draft.notes) setNotes(draft.notes);
+        if (draft.source) setSource(draft.source);
+        if (draft.aiRationale) setAiRationale(draft.aiRationale);
+        if (draft.layoutMode) setLayoutMode(draft.layoutMode);
+        if (Array.isArray(draft.items) && draft.items.length > 0) {
+          setItems(
+            draft.items.map((it, idx) => ({
+              ...it,
+              key: `${it.garmentId}-${it.slot}-${idx}-${Date.now()}`,
+            }))
+          );
+        }
+      } catch {
+        // Ignore invalid draft JSON
       }
-    } catch {
-      // Ignore invalid draft JSON
-    }
+    }, 0);
+    return () => clearTimeout(timer);
   }, [initialOutfit]);
 
   useEffect(() => {
@@ -434,9 +437,9 @@ export function OutfitStudio({ initialOutfit }: { initialOutfit?: OutfitDTO | nu
                             key={it.key}
                             className="relative border-2 border-[#0A0A0A] bg-[#EAEAE3] p-1.5"
                           >
-                            <div className="aspect-[4/3]">
+                            <div className="aspect-square">
                               <img
-                                src={it.garment.processedImageUrl ?? it.garment.originalImageUrl}
+                                src={it.garment.activeImageUrl}
                                 alt={it.garment.name}
                                 className="w-full h-full object-contain"
                               />
@@ -579,7 +582,7 @@ export function OutfitStudio({ initialOutfit }: { initialOutfit?: OutfitDTO | nu
                         }}
                       >
                         <img
-                          src={it.garment.processedImageUrl ?? it.garment.originalImageUrl}
+                          src={it.garment.activeImageUrl}
                           alt={it.garment.name}
                           draggable={false}
                           className="w-full h-full object-contain pointer-events-none"
@@ -727,9 +730,9 @@ export function OutfitStudio({ initialOutfit }: { initialOutfit?: OutfitDTO | nu
                       }
                       className="text-left border-2 border-[#0A0A0A] bg-white hover:border-[#FF3B00] transition-colors flex flex-col"
                     >
-                      <div className="aspect-[4/5] bg-[#EAEAE3] border-b-2 border-[#0A0A0A] p-2 relative">
+                      <div className="aspect-square bg-[#EAEAE3] border-b-2 border-[#0A0A0A] p-2 relative">
                         <img
-                          src={g.processedImageUrl ?? g.originalImageUrl}
+                          src={g.activeImageUrl}
                           alt={g.name}
                           className="w-full h-full object-contain"
                         />

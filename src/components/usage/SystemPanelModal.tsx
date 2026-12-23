@@ -61,8 +61,17 @@ export function SystemPanelModal({ open, onClose }: SystemPanelModalProps) {
 
   useEffect(() => {
     if (!open) return;
-    void loadUsage();
-  }, [open, loadUsage]);
+    let active = true;
+    fetch("/api/usage", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: UsageSummary | null) => {
+        if (active && data) setUsage(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   if (!open) return null;
 

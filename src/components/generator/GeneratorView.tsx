@@ -132,7 +132,7 @@ export function GeneratorView() {
     setLoadingMode("ai");
     setError(null);
     try {
-      const res = await fetch("/api/generator/ai", {
+      const res = await fetch("/api/ai/generate-outfits", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -415,7 +415,7 @@ export function GeneratorView() {
                       }`}
                     >
                       <p className="font-mono text-[9px] uppercase opacity-75">
-                        LOOK 0{idx + 1} // {p.harmonyScore}/100
+                        LOOK 0{idx + 1} {"//"} {p.harmonyScore}/100
                       </p>
                       <p className="text-xs font-bold uppercase truncate">{p.name}</p>
                     </button>
@@ -478,9 +478,9 @@ export function GeneratorView() {
                         key={`${item.slot}-${item.garmentId}`}
                         className="border-r-2 border-b-2 border-[#0A0A0A] flex flex-col"
                       >
-                        <div className="relative aspect-[4/5] bg-[#EAEAE3] border-b-2 border-[#0A0A0A] p-3">
+                        <div className="relative aspect-square bg-[#EAEAE3] border-b-2 border-[#0A0A0A] p-3">
                           <img
-                            src={item.garment.processedImageUrl ?? item.garment.originalImageUrl}
+                            src={item.garment.activeImageUrl}
                             alt={item.garment.name}
                             className="w-full h-full object-contain"
                           />
@@ -501,7 +501,7 @@ export function GeneratorView() {
                         <div className="p-2.5 bg-white">
                           <p className="text-xs font-bold uppercase truncate">{item.garment.name}</p>
                           <p className="font-mono text-[10px] text-[#525252] uppercase">
-                            {item.garment.primaryColor} // {item.garment.formality.replace("_", " ")}
+                            {item.garment.primaryColor} {"//"} {item.garment.formality.replace("_", " ")}
                           </p>
                         </div>
                       </div>
@@ -546,9 +546,9 @@ export function GeneratorView() {
                     }}
                     className="border-2 border-[#0A0A0A] bg-white hover:border-[#FF3B00] text-left"
                   >
-                    <div className="aspect-[4/5] bg-[#EAEAE3] border-b-2 border-[#0A0A0A] p-2">
+                    <div className="aspect-square bg-[#EAEAE3] border-b-2 border-[#0A0A0A] p-2">
                       <img
-                        src={g.processedImageUrl ?? g.originalImageUrl}
+                        src={g.activeImageUrl}
                         alt={g.name}
                         className="w-full h-full object-contain"
                       />

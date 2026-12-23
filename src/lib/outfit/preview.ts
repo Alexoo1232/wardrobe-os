@@ -31,7 +31,7 @@ export function getAutoArrangeCoords(slot: string, indexInSlot: number): {
   zIndex: number;
 } {
   const base = DEFAULT_SLOT_LAYOUT[slot] ?? DEFAULT_SLOT_LAYOUT.ACCESSORY;
-  const offsetX = indexInSlot === 0 ? 0 : (indexInSlot % 2 === 1 ? -14 : 14);
+  const offsetX = indexInSlot === 0 ? 0 : indexInSlot % 2 === 1 ? -14 : 14;
   const offsetY = indexInSlot === 0 ? 0 : Math.min(20, indexInSlot * 8);
   return {
     posX: Math.max(12, Math.min(88, base.centerX + offsetX)),
@@ -42,8 +42,8 @@ export function getAutoArrangeCoords(slot: string, indexInSlot: number): {
 }
 
 /**
- * Resize and strictly clip a layer buffer to the canvas bounds [0..CANVAS_W, 0..CANVAS_H]
- * so `sharp.composite()` NEVER throws a 500 for out-of-bounds or oversized layers.
+ * Resize and strictly clip every layer to [0..CANVAS_W, 0..CANVAS_H] before
+ * `sharp.composite()` so out-of-bounds items never throw 500s.
  */
 async function prepareClampedLayer(
   sourceBuffer: Buffer,
@@ -73,7 +73,6 @@ async function prepareClampedLayer(
   const rawLeft = Math.round(cx - w / 2);
   const rawTop = Math.round(cy - h / 2);
 
-  // Intersection rectangle with [0..CANVAS_W, 0..CANVAS_H]
   const visLeft = Math.max(0, rawLeft);
   const visTop = Math.max(0, rawTop);
   const visRight = Math.min(CANVAS_W, rawLeft + w);
@@ -115,7 +114,7 @@ export async function renderOutfitPreview(outfitId: string): Promise<string | nu
       data: { previewUrl: null },
     });
     if (previousPreviewUrl) {
-      await storage.deleteByUrl(previousPreviewUrl).catch(() => {});
+      await storage.deleteByUrl(previousPreviewUrl, outfit.userId).catch(() => {});
     }
     return null;
   }
@@ -123,12 +122,15 @@ export async function renderOutfitPreview(outfitId: string): Promise<string | nu
   const ordered = outfit.items.slice().sort((a, b) => a.zIndex - b.zIndex);
   const slotCounts = new Map<string, number>();
   const hasOuterwear = ordered.some((i) => i.slot === "OUTERWEAR");
-
   const composites: Array<{ input: Buffer; left: number; top: number }> = [];
 
   for (const item of ordered) {
-    const imgUrl = item.garment.processedImageUrl ?? item.garment.originalImageUrl;
-    const raw = await storage.readByUrl(imgUrl);
+    const imgUrl =
+      item.garment.activeImageUrl ||
+      item.garment.studioImageUrl ||
+      item.garment.cutoutImageUrl ||
+      item.garment.originalImageUrl;
+    const raw = await storage.readByUrl(imgUrl, outfit.userId);
     if (!raw) continue;
 
     const count = slotCounts.get(item.slot) ?? 0;
@@ -144,11 +146,9 @@ export async function renderOutfitPreview(outfitId: string): Promise<string | nu
       centerX = item.posX > 0 || item.posY > 0 ? item.posX : base.centerX;
       centerY = item.posX > 0 || item.posY > 0 ? item.posY : base.centerY;
       const clampedScale = Math.max(0.25, Math.min(2.5, item.scale || 1));
-      const baseDim = 300;
-      targetW = baseDim * clampedScale;
-      targetH = baseDim * clampedScale;
+      targetW = 300 * clampedScale;
+      targetH = 300 * clampedScale;
     } else {
-      // Shift TOP slightly right/center when no outerwear is present
       if (item.slot === "TOP" && !hasOuterwear && count === 0) {
         centerX = 50;
       } else if (count > 0) {
@@ -181,7 +181,7 @@ export async function renderOutfitPreview(outfitId: string): Promise<string | nu
     .toBuffer();
 
   const filename = `${outfitId}-${Date.now()}.png`;
-  const previewUrl = await storage.save("previews", filename, canvasBuffer);
+  const previewUrl = await storage.save(outfit.userId, "previews", filename, canvasBuffer);
 
   await prisma.outfit.update({
     where: { id: outfitId },
@@ -189,7 +189,7 @@ export async function renderOutfitPreview(outfitId: string): Promise<string | nu
   });
 
   if (previousPreviewUrl && previousPreviewUrl !== previewUrl) {
-    await storage.deleteByUrl(previousPreviewUrl).catch(() => {});
+    await storage.deleteByUrl(previousPreviewUrl, outfit.userId).catch(() => {});
   }
 
   return previewUrl;
