@@ -39,11 +39,23 @@ export type BatchNormalizeResult =
   | { id: string; ok: true; buffer: Buffer; mimeType: string }
   | { id: string; ok: false; error: string };
 
+export interface BatchPollOutcome {
+  done: boolean;
+  status: string;
+  error?: string;
+  results?: BatchNormalizeResult[];
+}
+
 export interface AiProvider {
   readonly name: string;
   normalizeGarmentImage(input: NormalizeImageInput): Promise<{ buffer: Buffer; mimeType: string }>;
-  /** Optional 50%-off Gemini Batch API for bulk initial imports */
-  normalizeGarmentsBatch?(items: BatchNormalizeItem[]): Promise<BatchNormalizeResult[]>;
+  /** Optional 50%-off Gemini Batch API: submit & persist jobName separately from polling */
+  submitBatchNormalization?(items: BatchNormalizeItem[]): Promise<{ jobName: string; model: string }>;
+  pollBatchNormalization?(
+    jobName: string,
+    items: Array<{ id: string }>,
+    model: string
+  ): Promise<BatchPollOutcome>;
   tagGarment(input: TagGarmentInput): Promise<AiTaggingResult>;
   generateOutfits(input: GenerateOutfitsInput): Promise<AiOutfitProposalRaw[]>;
 }

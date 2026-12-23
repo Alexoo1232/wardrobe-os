@@ -323,10 +323,12 @@ export class GeminiAiProvider implements AiProvider {
   }
 
   /**
-   * Gemini Batch API (50% cost reduction) for bulk initial wardrobe imports.
-   * Uses inline requests with 1K resolution, minimal thinking, and native transparency.
+   * Submit a Gemini Batch API job (50% cost reduction) and return its resource name
+   * immediately so the worker can persist it in SQLite and safely resume polling across restarts.
    */
-  async normalizeGarmentsBatch(items: BatchNormalizeItem[]): Promise<BatchNormalizeResult[]> {
+  async submitBatchNormalization(
+    items: BatchNormalizeItem[]
+  ): Promise<{ jobName: string; model: string }> {
     const ai = this.getClient();
     const model = process.env.AI_IMAGE_MODEL?.trim() || "gemini-nano-banana-3";
     const nativeAlpha = useNativeTransparency();
@@ -368,30 +370,44 @@ export class GeminiAiProvider implements AiProvider {
       `[GeminiAiProvider] Submitted Batch API job "${createdJob.name}" (${items.length} garment(s), 50% off, ${getConfiguredImageSize()}, thinking=${getConfiguredThinkingLevel()}).`
     );
 
-    const maxWaitMs = 60 * 60 * 1000; // 1 hour ceiling
-    const started = Date.now();
-    let job = createdJob;
+    return { jobName: createdJob.name, model };
+  }
 
-    while (!job.state || !BATCH_TERMINAL_STATES.has(job.state)) {
-      if (Date.now() - started > maxWaitMs) {
-        throw new Error(`Batch job "${createdJob.name}" timed out after 60 minutes.`);
-      }
-      await new Promise((r) => setTimeout(r, 10_000));
-      job = await ai.batches.get({ name: createdJob.name });
+  /**
+   * Poll a previously submitted Gemini Batch API job once.
+   */
+  async pollBatchNormalization(
+    jobName: string,
+    items: Array<{ id: string }>,
+    model: string
+  ): Promise<{
+    done: boolean;
+    status: string;
+    error?: string;
+    results?: BatchNormalizeResult[];
+  }> {
+    const ai = this.getClient();
+    const job = await ai.batches.get({ name: jobName });
+    const state = job.state ?? JobState.JOB_STATE_UNSPECIFIED;
+
+    if (!BATCH_TERMINAL_STATES.has(state)) {
+      return { done: false, status: state };
     }
 
     if (
-      job.state === JobState.JOB_STATE_FAILED ||
-      job.state === JobState.JOB_STATE_CANCELLED ||
-      job.state === JobState.JOB_STATE_EXPIRED
+      state === JobState.JOB_STATE_FAILED ||
+      state === JobState.JOB_STATE_CANCELLED ||
+      state === JobState.JOB_STATE_EXPIRED
     ) {
-      throw new Error(
-        `Batch job "${createdJob.name}" ended in ${job.state}: ${job.error?.message ?? "unknown error"}`
-      );
+      return {
+        done: true,
+        status: state,
+        error: job.error?.message ?? `Batch job ended with state ${state}`,
+      };
     }
 
     const responses = job.dest?.inlinedResponses ?? [];
-    return items.map((item, idx): BatchNormalizeResult => {
+    const results = items.map((item, idx): BatchNormalizeResult => {
       const resp = responses[idx];
       if (!resp) {
         return { id: item.id, ok: false, error: "Missing response in batch output." };
@@ -414,6 +430,8 @@ export class GeminiAiProvider implements AiProvider {
         };
       }
     });
+
+    return { done: true, status: "SUCCEEDED", results };
   }
 
   async tagGarment(input: TagGarmentInput): Promise<AiTaggingResult> {

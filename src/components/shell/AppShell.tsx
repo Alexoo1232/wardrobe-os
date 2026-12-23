@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  BarChart3,
   Camera,
   Grid2x2,
   Layers,
@@ -14,6 +15,7 @@ import {
   Shirt,
 } from "lucide-react";
 import { CaptureModal } from "@/components/upload/CaptureModal";
+import { SystemPanelModal } from "@/components/usage/SystemPanelModal";
 
 interface AuthStatus {
   authEnabled: boolean;
@@ -33,6 +35,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [captureOpen, setCaptureOpen] = useState(false);
+  const [systemOpen, setSystemOpen] = useState(false);
   const [globalQuery, setGlobalQuery] = useState("");
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
 
@@ -123,6 +126,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               className="brutal-input h-9 w-56 xl:w-64 pl-8 pr-2.5 font-mono text-xs uppercase placeholder:text-[#525252]"
             />
           </form>
+
+          <button
+            type="button"
+            onClick={() => setSystemOpen(true)}
+            title="AI Usage, Batch Jobs & Backup"
+            className="brutal-btn h-9 px-2.5 flex items-center gap-1.5 text-xs"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">DATA</span>
+          </button>
 
           {authStatus?.authEnabled && (
             <button
@@ -238,6 +251,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           }
         }}
       />
+
+      <SystemPanelModal open={systemOpen} onClose={() => setSystemOpen(false)} />
     </div>
   );
 }

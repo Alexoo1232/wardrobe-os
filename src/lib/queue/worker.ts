@@ -1,9 +1,10 @@
 import { prisma } from "@/lib/db";
-import { getAiProvider } from "@/lib/ai";
+import { getAiProvider, isMockAiMode } from "@/lib/ai";
 import { StudioBackgroundRemover } from "@/lib/ai/background-removal";
-import type { BatchNormalizeItem } from "@/lib/ai/types";
+import { recordAiUsage } from "@/lib/ai/usage";
+import type { BatchNormalizeItem, BatchNormalizeResult } from "@/lib/ai/types";
 import { ACTIVE_PROCESSING_STATUSES } from "@/lib/domain/constants";
-import { serializeJsonArray } from "@/lib/domain/schemas";
+import { parseJsonArray, serializeJsonArray } from "@/lib/domain/schemas";
 import { refreshOutfitsForGarment } from "@/lib/outfit/preview";
 import { getMimeTypeFromFilename, getStorageService } from "@/lib/storage";
 
@@ -19,20 +20,21 @@ declare global {
   var __wardrobeQueue: WardrobeQueue | undefined;
 }
 
+const BATCH_POLL_INTERVAL_MS = 10_000;
+const BATCH_MAX_POLL_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours ceiling
+
 class WardrobeQueue {
   private readonly maxConcurrency = 2;
   private activeCount = 0;
   private readonly pending: QueueJob[] = [];
   private readonly activeIds = new Set<string>();
+  private readonly activeBatchPolls = new Set<string>();
   private readonly bgRemover = new StudioBackgroundRemover();
 
   enqueue(garmentId: string, mode: JobMode = "FULL", hint?: string): void {
-    // Avoid duplicating identical queued jobs for the same garment
     const existingIdx = this.pending.findIndex((j) => j.garmentId === garmentId);
     if (existingIdx !== -1) {
       this.pending[existingIdx] = { garmentId, mode, hint };
-    } else if (!this.activeIds.has(garmentId)) {
-      this.pending.push({ garmentId, mode, hint });
     } else {
       this.pending.push({ garmentId, mode, hint });
     }
@@ -41,29 +43,27 @@ class WardrobeQueue {
 
   /**
    * Bulk import path using Gemini Batch API (50% off).
-   * Falls back seamlessly to per-item Standard API if provider doesn't implement
-   * batching or if Batch API submission is rejected.
+   * Persists the BatchJob resource name to SQLite immediately on submit so a server
+   * restart resumes polling `ai.batches.get()` instead of re-submitting duplicate Standard calls.
    */
   enqueueBatch(garmentIds: string[]): void {
     const ai = getAiProvider();
-    if (!ai.normalizeGarmentsBatch || garmentIds.length < 2) {
+    if (!ai.submitBatchNormalization || !ai.pollBatchNormalization || garmentIds.length < 2) {
       for (const id of garmentIds) this.enqueue(id, "FULL");
       return;
     }
-    void this.runBatchNormalization(garmentIds);
+    void this.submitAndTrackBatch(garmentIds);
   }
 
-  private async runBatchNormalization(garmentIds: string[]): Promise<void> {
+  private async submitAndTrackBatch(garmentIds: string[]): Promise<void> {
     const storage = getStorageService();
     const ai = getAiProvider();
-    if (!ai.normalizeGarmentsBatch) {
+    if (!ai.submitBatchNormalization || !ai.pollBatchNormalization) {
       for (const id of garmentIds) this.enqueue(id, "FULL");
       return;
     }
 
     const batchItems: BatchNormalizeItem[] = [];
-    const garmentMap = new Map<string, { name: string; processedImageUrl: string | null }>();
-
     for (const id of garmentIds) {
       const garment = await prisma.garment.findUnique({ where: { id } });
       if (!garment) continue;
@@ -79,10 +79,6 @@ class WardrobeQueue {
         continue;
       }
 
-      garmentMap.set(id, {
-        name: garment.name,
-        processedImageUrl: garment.processedImageUrl,
-      });
       batchItems.push({
         id,
         imageBuffer: originalBytes,
@@ -99,84 +95,225 @@ class WardrobeQueue {
       data: { processingStatus: "NORMALIZING", processingError: null },
     });
 
+    let persistedJobId: string;
     try {
-      const results = await ai.normalizeGarmentsBatch(batchItems);
-      for (const res of results) {
-        if (!res.ok) {
-          await prisma.garment
-            .update({
-              where: { id: res.id },
-              data: {
-                processingStatus: "FAILED",
-                processingError: res.error.slice(0, 500),
-              },
-            })
-            .catch(() => {});
-          continue;
-        }
+      const { jobName, model } = await ai.submitBatchNormalization(batchItems);
+      const record = await prisma.batchJob.create({
+        data: {
+          providerJobName: jobName,
+          model,
+          status: "RUNNING",
+          garmentIdsJson: JSON.stringify(batchItems.map((b) => b.id)),
+          itemCount: batchItems.length,
+        },
+      });
+      persistedJobId = record.id;
 
-        try {
-          const cutout = await this.bgRemover.remove(res.buffer);
-          const filename = `${res.id}-${Date.now()}.png`;
-          const oldUrl = garmentMap.get(res.id)?.processedImageUrl;
-          const processedUrl = await storage.save("processed", filename, cutout.buffer);
-
-          await prisma.garment.update({
-            where: { id: res.id },
-            data: {
-              processedImageUrl: processedUrl,
-              processingStatus: "TAGGING",
-              processingError: null,
-            },
-          });
-
-          if (oldUrl && oldUrl !== processedUrl) {
-            await storage.deleteByUrl(oldUrl).catch(() => {});
-          }
-          await refreshOutfitsForGarment(res.id);
-
-          // Step 2: run minimal-thinking vision tagging on the processed cutout
-          this.enqueue(res.id, "TAG_ONLY");
-        } catch (itemErr) {
-          const msg = itemErr instanceof Error ? itemErr.message : String(itemErr);
-          await prisma.garment
-            .update({
-              where: { id: res.id },
-              data: { processingStatus: "FAILED", processingError: msg.slice(0, 500) },
-            })
-            .catch(() => {});
-        }
-      }
-    } catch (batchErr) {
+      await recordAiUsage({
+        kind: "IMAGE_BATCH",
+        model,
+        units: batchItems.length,
+        isMock: isMockAiMode(),
+        batchJobId: record.id,
+      });
+    } catch (submitErr) {
+      // Only fall back to Standard API when initial submission itself failed (nothing charged yet)
       console.warn(
-        "[WardrobeQueue] Batch API failed; falling back to Standard per-item queue:",
-        batchErr instanceof Error ? batchErr.message : String(batchErr)
+        "[WardrobeQueue] Batch API submission failed; falling back to Standard per-item queue:",
+        submitErr instanceof Error ? submitErr.message : String(submitErr)
       );
       for (const b of batchItems) {
         this.enqueue(b.id, "FULL");
       }
+      return;
+    }
+
+    void this.pollBatchJobLoop(persistedJobId);
+  }
+
+  private async pollBatchJobLoop(batchJobId: string): Promise<void> {
+    if (this.activeBatchPolls.has(batchJobId)) return;
+    this.activeBatchPolls.add(batchJobId);
+
+    try {
+      const ai = getAiProvider();
+      if (!ai.pollBatchNormalization) return;
+
+      while (true) {
+        const job = await prisma.batchJob.findUnique({ where: { id: batchJobId } });
+        if (!job || job.status !== "RUNNING") return;
+
+        const garmentIds = parseJsonArray(job.garmentIdsJson);
+        const ageMs = Date.now() - job.createdAt.getTime();
+        if (ageMs > BATCH_MAX_POLL_AGE_MS) {
+          const msg = "Batch job polling exceeded 24 hours.";
+          await prisma.batchJob.update({
+            where: { id: batchJobId },
+            data: { status: "EXPIRED", error: msg, completedAt: new Date() },
+          });
+          await prisma.garment.updateMany({
+            where: { id: { in: garmentIds }, processingStatus: "NORMALIZING" },
+            data: { processingStatus: "FAILED", processingError: msg },
+          });
+          return;
+        }
+
+        let outcome;
+        try {
+          outcome = await ai.pollBatchNormalization(
+            job.providerJobName,
+            garmentIds.map((id) => ({ id })),
+            job.model
+          );
+        } catch (pollErr) {
+          // Transient poll error: keep BatchJob RUNNING and retry later (NEVER re-submit Standard!)
+          console.warn(
+            `[WardrobeQueue] Transient error polling BatchJob ${job.providerJobName}:`,
+            pollErr instanceof Error ? pollErr.message : String(pollErr)
+          );
+          await new Promise((r) => setTimeout(r, BATCH_POLL_INTERVAL_MS));
+          continue;
+        }
+
+        if (!outcome.done) {
+          await new Promise((r) => setTimeout(r, BATCH_POLL_INTERVAL_MS));
+          continue;
+        }
+
+        if (outcome.error || !outcome.results) {
+          const status =
+            outcome.status === "JOB_STATE_CANCELLED"
+              ? "CANCELLED"
+              : outcome.status === "JOB_STATE_EXPIRED"
+              ? "EXPIRED"
+              : "FAILED";
+          const errMsg = outcome.error ?? `Batch job ended with state ${outcome.status}`;
+          await prisma.batchJob.update({
+            where: { id: batchJobId },
+            data: { status, error: errMsg.slice(0, 500), completedAt: new Date() },
+          });
+          await prisma.garment.updateMany({
+            where: { id: { in: garmentIds }, processingStatus: "NORMALIZING" },
+            data: { processingStatus: "FAILED", processingError: errMsg.slice(0, 500) },
+          });
+          return;
+        }
+
+        await this.applyBatchResults(outcome.results);
+        await prisma.batchJob.update({
+          where: { id: batchJobId },
+          data: { status: "SUCCEEDED", error: null, completedAt: new Date() },
+        });
+        console.log(`[WardrobeQueue] BatchJob "${job.providerJobName}" completed (${outcome.results.length} items).`);
+        return;
+      }
+    } finally {
+      this.activeBatchPolls.delete(batchJobId);
     }
   }
 
-  getStats(): { active: number; queued: number } {
-    return { active: this.activeCount, queued: this.pending.length };
+  private async applyBatchResults(results: BatchNormalizeResult[]): Promise<void> {
+    const storage = getStorageService();
+    for (const res of results) {
+      if (!res.ok) {
+        await prisma.garment
+          .update({
+            where: { id: res.id },
+            data: {
+              processingStatus: "FAILED",
+              processingError: res.error.slice(0, 500),
+            },
+          })
+          .catch(() => {});
+        continue;
+      }
+
+      try {
+        const garment = await prisma.garment.findUnique({
+          where: { id: res.id },
+          select: { id: true, processedImageUrl: true },
+        });
+        if (!garment) continue;
+
+        const cutout = await this.bgRemover.remove(res.buffer);
+        const filename = `${res.id}-${Date.now()}.png`;
+        const oldUrl = garment.processedImageUrl;
+        const processedUrl = await storage.save("processed", filename, cutout.buffer);
+
+        await prisma.garment.update({
+          where: { id: res.id },
+          data: {
+            processedImageUrl: processedUrl,
+            processingStatus: "TAGGING",
+            processingError: null,
+          },
+        });
+
+        if (oldUrl && oldUrl !== processedUrl) {
+          await storage.deleteByUrl(oldUrl).catch(() => {});
+        }
+        await refreshOutfitsForGarment(res.id);
+
+        this.enqueue(res.id, "TAG_ONLY");
+      } catch (itemErr) {
+        const msg = itemErr instanceof Error ? itemErr.message : String(itemErr);
+        await prisma.garment
+          .update({
+            where: { id: res.id },
+            data: { processingStatus: "FAILED", processingError: msg.slice(0, 500) },
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  getStats(): { active: number; queued: number; activeBatches: number } {
+    return {
+      active: this.activeCount,
+      queued: this.pending.length,
+      activeBatches: this.activeBatchPolls.size,
+    };
   }
 
   async recoverInterruptedJobs(): Promise<number> {
+    let recovered = 0;
     try {
+      // 1. Resume persisted Gemini Batch API jobs FIRST so their garments are NOT re-submitted!
+      const runningBatches = await prisma.batchJob.findMany({
+        where: { status: "RUNNING" },
+      });
+      const batchOwnedGarmentIds = new Set<string>();
+      for (const batch of runningBatches) {
+        for (const gid of parseJsonArray(batch.garmentIdsJson)) {
+          batchOwnedGarmentIds.add(gid);
+        }
+        void this.pollBatchJobLoop(batch.id);
+        recovered++;
+      }
+      if (runningBatches.length > 0) {
+        console.log(
+          `[WardrobeQueue] Resumed polling ${runningBatches.length} persisted Batch API job(s) (${batchOwnedGarmentIds.size} garment(s)).`
+        );
+      }
+
+      // 2. Recover individual non-batch garments
       const stuck = await prisma.garment.findMany({
         where: { processingStatus: { in: [...ACTIVE_PROCESSING_STATUSES] } },
         select: { id: true, processingStatus: true, processedImageUrl: true },
       });
       for (const row of stuck) {
+        if (batchOwnedGarmentIds.has(row.id)) continue;
         const mode: JobMode =
           row.processingStatus === "TAGGING" && row.processedImageUrl ? "TAG_ONLY" : "FULL";
         this.enqueue(row.id, mode);
+        recovered++;
       }
-      if (stuck.length > 0) {
-        console.log(`[WardrobeQueue] Recovered ${stuck.length} interrupted garment job(s).`);
+      if (stuck.length > batchOwnedGarmentIds.size) {
+        console.log(
+          `[WardrobeQueue] Recovered ${stuck.length - batchOwnedGarmentIds.size} individual garment job(s).`
+        );
       }
-      return stuck.length;
+      return recovered;
     } catch (err) {
       console.warn(
         "[WardrobeQueue] Could not recover interrupted jobs:",
@@ -191,7 +328,6 @@ class WardrobeQueue {
       const next = this.pending.shift();
       if (!next) break;
       if (this.activeIds.has(next.garmentId)) {
-        // Requeue at the back so two workers never race on the same garment
         this.pending.push(next);
         if (this.pending.every((j) => this.activeIds.has(j.garmentId))) break;
         continue;
@@ -245,13 +381,20 @@ class WardrobeQueue {
           nameHint: garment.name,
         });
 
+        await recordAiUsage({
+          kind: "IMAGE_STANDARD",
+          model: process.env.AI_IMAGE_MODEL?.trim() || "gemini-nano-banana-3",
+          units: 1,
+          isMock: isMockAiMode(),
+          garmentId: garment.id,
+        });
+
         const cutout = await this.bgRemover.remove(normalized.buffer);
         const filename = `${garment.id}-${Date.now()}.png`;
         const oldProcessedUrl = garment.processedImageUrl;
         processedUrl = await storage.save("processed", filename, cutout.buffer);
         latestProcessedBytes = cutout.buffer;
 
-        // Immediately persist processedImageUrl BEFORE Step 2 so tagging failure never discards it
         await prisma.garment.update({
           where: { id: garment.id },
           data: {
@@ -265,7 +408,6 @@ class WardrobeQueue {
           await storage.deleteByUrl(oldProcessedUrl).catch(() => {});
         }
 
-        // Refresh linked outfit preview thumbnails when a garment image is re-normalized
         await refreshOutfitsForGarment(garment.id);
       }
 
@@ -287,6 +429,14 @@ class WardrobeQueue {
           imageBuffer: bytesForTagging,
           mimeType: mimeForTagging,
           filenameHint: garment.name,
+        });
+
+        await recordAiUsage({
+          kind: "TAG",
+          model: process.env.AI_TEXT_MODEL?.trim() || "gemini-helium",
+          units: 1,
+          isMock: isMockAiMode(),
+          garmentId: garment.id,
         });
 
         await prisma.garment.update({

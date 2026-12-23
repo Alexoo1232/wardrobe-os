@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { requireApiAuth } from "@/lib/auth/guard";
 import { ensureSqlitePragmas, prisma } from "@/lib/db";
-import { getAiProvider } from "@/lib/ai";
+import { getAiProvider, isMockAiMode } from "@/lib/ai";
+import { recordAiUsage } from "@/lib/ai/usage";
 import { scoreColorHarmony } from "@/lib/domain/colors";
 import {
   AiStyleRequestSchema,
@@ -68,6 +69,13 @@ export async function POST(request: Request): Promise<NextResponse> {
       occasion: req.occasion,
       vibePrompt: req.vibePrompt,
       lockedItems: validLocked,
+    });
+
+    await recordAiUsage({
+      kind: "OUTFIT_STYLE",
+      model: process.env.AI_TEXT_MODEL?.trim() || "gemini-helium",
+      units: 1,
+      isMock: isMockAiMode(),
     });
 
     const proposals = rawProposals
